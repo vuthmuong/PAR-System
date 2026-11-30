@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>ប្រព័ន្ធគ្រប់គ្រង និងតាមដានបំណុល PAR | Loan PAR Management</title>
+  
+  <!-- Khmer Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Kantumruy+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+  
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+  <!-- Chart.js for Visual Analytics -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  
+  <link rel="stylesheet" href="css/style.css?v=2.3">
+</head>
+<body>
+
+  <!-- Mobile Sidebar Drawer & Overlay -->
+  <div id="sidebarOverlay" class="sidebar-overlay" onclick="closeSidebar()"></div>
+  <aside id="mobileSidebar" class="mobile-sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-brand">
+        <i class="fa-solid fa-file-invoice-dollar sidebar-brand-icon"></i>
+        <div>
+          <h3>ប្រព័ន្ធគ្រប់គ្រងបំណុល PAR</h3>
+          <p class="sidebar-subtitle">ម៉ឺនុយប្រព័ន្ធ (System Menu)</p>
+        </div>
+      </div>
+      <button class="sidebar-close-btn" onclick="closeSidebar()" aria-label="បិទម៉ឺនុយ">&times;</button>
+    </div>
+
+    <div class="sidebar-content">
+      <nav class="sidebar-nav">
+        <button class="sidebar-nav-item active" id="sidebarNavDashboard" onclick="switchTab(null, 'tabDashboard')">
+          <div class="nav-icon-box icon-dash"><i class="fa-solid fa-chart-pie"></i></div>
+          <div class="nav-text">
+            <span class="nav-title">ផ្ទាំងព័ត៌មាន (Dashboard)</span>
+            <span class="nav-desc">ស្ថិតិបំណុល & ក្រាហ្វិកវិភាគ</span>
+          </div>
+          <i class="fa-solid fa-chevron-right nav-arrow"></i>
+        </button>
+
+        <button class="sidebar-nav-item" id="sidebarNavCollection" onclick="switchTab(null, 'tabCollection')">
+          <div class="nav-icon-box icon-col"><i class="fa-solid fa-list-check"></i></div>
+          <div class="nav-text">
+            <span class="nav-title">បញ្ចូលមូលហេតុ (Collection)</span>
+            <span class="nav-desc">បញ្ជីកម្ចីយឺតយ៉ាវ និងដំណោះស្រាយ</span>
+          </div>
+          <i class="fa-solid fa-chevron-right nav-arrow"></i>
+        </button>
+
+        <button class="sidebar-nav-item" id="sidebarNavReport" onclick="switchTab(null, 'tabReport')">
+          <div class="nav-icon-box icon-rep"><i class="fa-solid fa-file-lines"></i></div>
+          <div class="nav-text">
+            <span class="nav-title">ទាញរបាយការណ៍ (PAR Report)</span>
+            <span class="nav-desc">ស្វែងរកតាមថ្ងៃ & នាំចេញ CSV</span>
+          </div>
+          <i class="fa-solid fa-chevron-right nav-arrow"></i>
+        </button>
+
+        <button class="sidebar-nav-item" id="sidebarNavAddLoan" onclick="switchTab(null, 'tabAddLoan')">
+          <div class="nav-icon-box icon-add"><i class="fa-solid fa-circle-plus"></i></div>
+          <div class="nav-text">
+            <span class="nav-title">បញ្ចូលកម្ចីថ្មី (Add Loan)</span>
+            <span class="nav-desc">បន្ថែមទិន្នន័យកម្ចីផ្ទាល់</span>
+          </div>
+          <i class="fa-solid fa-chevron-right nav-arrow"></i>
+        </button>
+
+        <button class="sidebar-nav-item" id="sidebarNavImportManage" onclick="switchTab(null, 'tabImportManage')">
+          <div class="nav-icon-box icon-imp"><i class="fa-solid fa-file-import"></i></div>
+          <div class="nav-text">
+            <span class="nav-title">នាំចូល & សម្អាត (Import & Clean)</span>
+            <span class="nav-desc">Excel Upload & សម្អាតទិន្នន័យ</span>
+          </div>
+          <i class="fa-solid fa-chevron-right nav-arrow"></i>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-db-status">
+          <span class="status-dot"></span>
+          <span id="sidebarDbText">TiDB Cloud: Online</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-block btn-sm" onclick="openQrModal(); closeSidebar();" style="margin-top: 10px;">
+          <i class="fa-solid fa-mobile-screen"></i> តំណភ្ជាប់ទូរស័ព្ទ (Share Link)
+        </button>
+        <button type="button" id="sidebarBtnLogout" class="btn btn-danger btn-block btn-sm" onclick="handleLogout(); closeSidebar();" style="margin-top: 8px; display: none;">
+          <i class="fa-solid fa-right-from-bracket"></i> ចាកចេញពីគណនី (Logout)
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Top App Navigation Bar -->
+  <header class="app-header">
+    <div class="header-container">
+      <div class="header-left">
+        <!-- Hamburger Menu Button (Mobile Only) -->
+        <button id="mobileMenuBtn" class="mobile-menu-btn" onclick="toggleSidebar()" aria-label="បើកម៉ឺនុយ" title="ម៉ឺនុយ">
+          <i class="fa-solid fa-bars"></i>
+        </button>
+        <div class="brand">
+          <i class="fa-solid fa-file-invoice-dollar brand-icon"></i>
+          <div>
+            <h1>ប្រព័ន្ធគ្រប់គ្រង និងតាមដានបំណុល (PAR System)</h1>
+            <p class="subtitle">ភ្ជាប់ជាមួយ TiDB Cloud Database &middot; ស្ទង់មតិ និងដោះស្រាយបំណុលយឺតយ៉ាវ</p>
+          </div>
+        </div>
+      </div>
+      <div class="header-status">
+        <!-- Active User Profile Pill -->
+        <button type="button" id="userSessionBadge" class="btn btn-sm btn-user-profile" onclick="openLoginModal()" style="background: rgba(255, 255, 255, 0.22); color: #fff; border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 9999px; font-size: 0.82rem; padding: 5px 12px; cursor: pointer; display: flex; align-items: center; gap: 6px;" title="ចុចទីនេះដើម្បីប្តូរគណនី ឬសាខា">
+          <i class="fa-solid fa-circle-user" style="color: #fde047; font-size: 0.95rem;"></i>
+          <span id="sessionDisplayInfo" style="font-weight: 600;">ជ្រើសរើសតួនាទី...</span>
+          <span style="font-size: 0.72rem; background: rgba(0,0,0,0.25); padding: 1px 6px; border-radius: 4px; margin-left: 2px;">
+            <i class="fa-solid fa-right-left"></i> ប្តូរ
+          </span>
+        </button>
+        <!-- Logout Button -->
+        <button type="button" id="btnLogout" class="btn btn-sm btn-logout" onclick="handleLogout()" style="background: rgba(239, 68, 68, 0.35); color: #fff; border: 1px solid rgba(248, 113, 113, 0.65); border-radius: 9999px; font-size: 0.82rem; padding: 5px 12px; cursor: pointer; display: none; align-items: center; gap: 5px;" title="ចាកចេញពីគណនី (Logout)">
+          <i class="fa-solid fa-right-from-bracket" style="color: #fca5a5;"></i>
+          <span>ចាកចេញ</span>
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm btn-phone-url" onclick="openQrModal()" style="background: rgba(255, 255, 255, 0.2); color: #fff; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 9999px; font-size: 0.82rem; padding: 5px 12px; cursor: pointer;">
+          <i class="fa-solid fa-mobile-screen"></i> <span>តំណភ្ជាប់ទូរស័ព្ទ (Phone URL)</span>
+        </button>
+        <div id="dbStatusBadge" class="status-badge status-loading">
+          <span class="status-dot"></span>
+          <span id="dbStatusText">កំពុងពិនិត្យ TiDB...</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Sub-Bar: Active Tab Indicator with Quick Menu Trigger -->
+  <div class="mobile-subbar">
+    <div class="mobile-subbar-title" onclick="toggleSidebar()">
+      <i class="fa-solid fa-bars-staggered mobile-subbar-icon"></i>
+      <span id="mobileActiveTabName">📊 ផ្ទាំងព័ត៌មាន (Dashboard)</span>
+    </div>
+    <button class="mobile-subbar-btn" onclick="toggleSidebar()">
+      <span>ប្តូរម៉ឺនុយ</span>
+      <i class="fa-solid fa-chevron-down" style="font-size: 0.72rem;"></i>
+    </button>
+  </div>
+
+  <main class="main-container">
+    <!-- Navigation Tabs -->
+    <div class="tab-nav">
+      <button class="tab-btn active" id="navTabDashboard" onclick="switchTab(event, 'tabDashboard')">
+        <i class="fa-solid fa-chart-pie"></i> ផ្ទាំងព័ត៌មាន (Dashboard)
+      </button>
+      <button class="tab-btn" id="navTabCollection" onclick="switchTab(event, 'tabCollection')">
+        <i class="fa-solid fa-list-check"></i> បញ្ចូលមូលហេតុ (Collection)
+      </button>
+      <button class="tab-btn" id="navTabReport" onclick="switchTab(event, 'tabReport')">
+        <i class="fa-solid fa-file-lines"></i> ទាញរបាយការណ៍ (PAR Report)
+      </button>
+      <button class="tab-btn" id="navTabAddLoan" onclick="switchTab(event, 'tabAddLoan')">
+        <i class="fa-solid fa-plus-circle"></i> បញ្ចូលកម្ចីថ្មី (Add Loan)
+      </button>
+      <button class="tab-btn" id="navTabImportManage" onclick="switchTab(event, 'tabImportManage')">
+        <i class="fa-solid fa-file-import"></i> នាំចូល & សម្អាតទិន្នន័យ (Import & Clean)
+      </button>
+    </div>
+
+    <!-- TAB 0: Dedicated Dashboard View (ផ្ទាំងព័ត៌មាន និងវិភាគទិន្នន័យ) -->
+    <section id="tabDashboard" class="tab-content active">
+      <div class="dashboard-header-panel">
+        <div class="dashboard-title-group">
+          <h2><i class="fa-solid fa-gauge-high"></i> <span id="dashboardTitleText">ផ្ទាំងគ្រប់គ្រង និងវិភាគបំណុលយឺតយ៉ាវ (Executive Dashboard)</span></h2>
+          <p id="dashboardBranchNotice">ទិន្នន័យផ្សាយបន្តផ្ទាល់ពី TiDB Cloud Database &middot; វិភាគស្ថានភាពបំណុលយឺតយ៉ាវ និងការដោះស្រាយ</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="loadDashboardAnalytics()">
+          <i class="fa-solid fa-arrows-rotate"></i> ផ្ទុកទិន្នន័យឡើងវិញ (Refresh)
+        </button>
+      </div>
+
+      <!-- Executive KPI Summary Cards -->
+      <div class="dashboard-kpi-grid">
+        <div class="card stat-card">
+          <div class="stat-icon icon-pending"><i class="fa-solid fa-clock-rotate-left"></i></div>
+          <div class="stat-info">
+            <span class="stat-label">កំពុងរង់ចាំដោះស្រាយ (Pending)</span>
+            <h3 id="statPending">0</h3>
+          </div>
+        </div>
+
+        <div class="card stat-card">
+          <div class="stat-icon icon-amount"><i class="fa-solid fa-hand-holding-dollar"></i></div>
+          <div class="stat-info">
+            <span class="stat-label">ប្រាក់ដើមនៅជំពាក់ (Outstanding Principal)</span>
+            <h3 id="statPayoff">0</h3>
+          </div>
+        </div>
+        
+        <div class="card stat-card">
+          <div class="stat-icon icon-cases"><i class="fa-solid fa-circle-check"></i></div>
+          <div class="stat-info">
+            <span class="stat-label">ករណីកំពុងតាមដាន (Open PAR)</span>
+            <h3 id="statOpenCases">0</h3>
+          </div>
+        </div>
+
+        <div class="card stat-card">
+          <div class="stat-icon icon-total"><i class="fa-solid fa-folder-open"></i></div>
+          <div class="stat-info">
+            <span class="stat-label">កម្ចីសរុបក្នុងប្រព័ន្ធ (Total Loans)</span>
+            <h3 id="statTotalLoans">0</h3>
+          </div>
+        </div>
+
+        <div class="card stat-card">
+          <div class="stat-icon icon-resolved"><i class="fa-solid fa-clipboard-check"></i></div>
+          <div class="stat-info">
+            <span class="stat-label">បានដោះស្រាយថ្ងៃនេះ (Resolved Today)</span>
+            <h3 id="statResolvedToday">0</h3>
+          </div>
+        </div>
+      </div>
+
+      <!-- Visual Charts Grid (Chart.js) -->
+      <div class="dashboard-charts-grid">
+        <div class="chart-card">
+          <div class="chart-card-header">
+            <div class="chart-card-title">
+              <i class="fa-solid fa-chart-pie" style="color: #0284c7;"></i>
+              <span>បែងចែកតាមប្រភេទផលិតផល (By Product Type)</span>
+            </div>
+          </div>
+          <div class="chart-container-box">
+            <canvas id="chartProductType"></canvas>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-card-header">
+            <div class="chart-card-title">
+              <i class="fa-solid fa-chart-column" style="color: #ea580c;"></i>
+              <span>ចំណាត់ថ្នាក់តាមកម្រិតថ្ងៃយឺត (PAR Aging Analysis)</span>
+            </div>
+          </div>
+          <div class="chart-container-box">
+            <canvas id="chartAgingBuckets"></canvas>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-card-header">
+            <div class="chart-card-title">
+              <i class="fa-solid fa-mountain-city" style="color: #10b981;"></i>
+              <span>កំពូលភូមិដែលមានបំណុលច្រើន (Top Villages by Outstanding)</span>
+            </div>
+          </div>
+          <div class="chart-container-box">
+            <canvas id="chartTopVillages"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 1: Collection / Input Reason -->
+    <section id="tabCollection" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-table-list"></i>
+            <span>បញ្ជីកម្ចីយឺតយ៉ាវដែលត្រូវចុះជួបដោះស្រាយ</span>
+          </div>
+          <div class="panel-actions">
+            <div class="search-input-wrapper">
+              <i class="fa-solid fa-magnifying-glass search-icon"></i>
+              <input type="text" id="collectionSearch" placeholder="ស្វែងរកកូដកម្ចី ឬឈ្មោះ..." oninput="filterLocalCollectionTable()">
+            </div>
+            <select id="villageDropdown" onchange="fetchCollectionData()">
+              <option value="">-- ភូមិទាំងអស់ (All Villages) --</option>
+            </select>
+            <select id="productTypeDropdown" onchange="fetchCollectionData()">
+              <option value="">-- ផលិតផលទាំងអស់ (All Products) --</option>
+              <option value="ថ្ងៃ">កម្ចីបង់ថ្ងៃ (Daily)</option>
+              <option value="សប្តាហ៍">កម្ចីបង់សប្តាហ៍ (Weekly)</option>
+              <option value="កន្លះខែ">កម្ចីបង់កន្លះខែ (Bi-weekly)</option>
+              <option value="ខែ">កម្ចីបង់ខែ (Monthly)</option>
+            </select>
+            <button class="btn btn-secondary" onclick="fetchCollectionData()" title="ផ្ទុកឡើងវិញ">
+              <i class="fa-solid fa-rotate"></i> <span>ផ្ទុកឡើងវិញ (Refresh)</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Role Scope Notification Badge for Collection -->
+        <div id="collectionRoleScopeBadge" style="margin: 0 16px 12px 16px; padding: 10px 14px; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; font-size: 0.86rem; color: #166534; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-user-shield" style="font-size: 1.1rem; color: #15803d;"></i>
+            <span id="collectionScopeText">កំពុងកំណត់សិទ្ធិតួនាទី...</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openLoginModal()" style="padding: 3px 10px; font-size: 0.78rem; border-radius: 6px;">
+            <i class="fa-solid fa-right-left"></i> ប្តូរគណនី/តួនាទី
+          </button>
+        </div>
+
+        <div class="table-container">
+          <table id="collectionTable">
+            <thead>
+              <tr>
+                <th style="width: 50px;">ល.រ</th>
+                <th>ភូមិ</th>
+                <th>លេខកូដកម្ចី</th>
+                <th class="sticky-col">ឈ្មោះអតិថិជន</th>
+                <th class="col-hide-mobile">លេខទូរស័ព្ទ</th>
+                <th class="col-hide-mobile">អ្នកធានា</th>
+                <th class="col-hide-mobile">ប្រភេទផលិតផល</th>
+                <th class="col-hide-mobile">វគ្គ</th>
+                <th>ប្រាក់ដើម</th>
+                <th>ថ្ងៃជំពាក់</th>
+                <th>ថ្ងៃត្រូវបង់</th>
+                <th>ដង/ថ្ងៃយឺត</th>
+                <th>ប្រាក់ត្រូវបង់</th>
+                <th style="width: 100px;">សកម្មភាព</th>
+              </tr>
+            </thead>
+            <tbody id="collectionTableBody">
+              <tr>
+                <td colspan="14" class="text-center loading-row">
+                  <i class="fa-solid fa-spinner fa-spin"></i> កំពុងផ្ទុកទិន្នន័យពី TiDB Database...
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: PAR Report Pull -->
+    <section id="tabReport" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-file-lines"></i>
+            <span>របាយការណ៍សកម្មភាព និងដំណោះស្រាយ PAR</span>
+          </div>
+          <div class="panel-actions">
+            <div class="filter-group">
+              <label for="filterDate">ថ្ងៃណាត់បង់ប្រាក់៖</label>
+              <input type="date" id="filterDate" title="ជ្រើសរើសថ្ងៃណាត់បង់ប្រាក់" onchange="fetchReportData()">
+            </div>
+
+            <div class="filter-group">
+              <label for="filterCO">មន្ត្រីឥណទាន៖</label>
+              <select id="filterCO" onchange="fetchReportData()">
+                <option value="">-- មន្ត្រីទាំងអស់ (All COs) --</option>
+              </select>
+            </div>
+
+            <button class="btn btn-primary" onclick="fetchReportData()">
+              <i class="fa-solid fa-filter"></i> ស្វែងរក
+            </button>
+            <button type="button" class="btn btn-info" style="background-color: #0284c7; color: #fff;" onclick="openTelegramModal()" title="ផ្ញើរបាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់ទៅ Telegram Group">
+              <i class="fa-brands fa-telegram"></i> ផ្ញើទៅ Telegram
+            </button>
+            <button class="btn btn-success" onclick="exportReportToCSV()">
+              <i class="fa-solid fa-file-csv"></i> ទាញយក CSV
+            </button>
+            <button class="btn btn-secondary" onclick="window.print()">
+              <i class="fa-solid fa-print"></i> បោះពុម្ព
+            </button>
+          </div>
+        </div>
+
+        <!-- Role & Branch Scope Notification Badge for PAR Report -->
+        <div id="reportRoleScopeBadge" style="margin: 0 16px 12px 16px; padding: 10px 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 0.86rem; color: #1e40af; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <i class="fa-solid fa-building-shield" style="font-size: 1.1rem; color: #2563eb;"></i>
+            <span id="reportScopeText">របាយការណ៍ PAR ត្រូវបានកំណត់បង្ហាញតែក្នុងសាខារបស់អ្នកប៉ុណ្ណោះ</span>
+          </div>
+          <span style="font-size: 0.8rem; color: #3b82f6; display: flex; align-items: center; gap: 5px;">
+            <i class="fa-solid fa-lock"></i> រក្សាទុកប្រវត្តិតាមថ្ងៃបន្តបន្ទាប់
+          </span>
+        </div>
+
+        <div class="table-container">
+          <table id="reportTable">
+            <thead>
+              <tr id="reportHeadersRow">
+                <th>លេខកូដកម្ចី</th>
+                <th>ឈ្មោះអតិថិជន</th>
+                <th>ប្រាក់ដើមនៅជំពាក់</th>
+                <th>កាលបរិច្ឆេទណាត់បង់</th>
+                <th>ចំនួនទឹកប្រាក់សន្យា</th>
+                <th>កាលបរិច្ឆេទចុះជួប</th>
+                <th>កាលបរិច្ឆេទរាយការណ៍</th>
+                <th>មន្ត្រីឥណទាន</th>
+                <th>ដំណោះស្រាយ</th>
+                <th style="width: 175px; text-align: center;">សកម្មភាព</th>
+              </tr>
+            </thead>
+            <tbody id="reportTableBody">
+              <tr>
+                <td colspan="10" class="text-center">សូមចុចប៊ូតុង "ស្វែងរក" ដើម្បីទាញយកទិន្នន័យ</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Add Loan Directly to Database -->
+    <section id="tabAddLoan" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-circle-plus"></i>
+            <span>បញ្ចូលទិន្នន័យកម្ចីយឺតយ៉ាវថ្មីទៅក្នុង Database</span>
+          </div>
+        </div>
+
+        <form id="newLoanForm" onsubmit="handleAddNewLoan(event)" class="form-container">
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="newLoanCode">លេខកូដកម្ចី (Loan Code) <span class="required">*</span></label>
+              <input type="text" id="newLoanCode" placeholder="ឧទាហរណ៍៖ LN-2024-008" required>
+            </div>
+
+            <div class="form-group">
+              <label for="newCustomerName">ឈ្មោះអតិថិជន & អ្នករួមខ្ចី <span class="required">*</span></label>
+              <input type="text" id="newCustomerName" placeholder="ឧទាហរណ៍៖ ជា សុខា & គង់ ម៉ាលី" required>
+            </div>
+
+            <div class="form-group">
+              <label for="newVillage">ភូមិ (Village) <span class="required">*</span></label>
+              <input type="text" id="newVillage" placeholder="ឧទាហរណ៍៖ ភូមិព្រៃវែង" required>
+            </div>
+
+            <div class="form-group">
+              <label for="newProductType">ប្រភេទផលិតផល (Product Type)</label>
+              <select id="newProductType">
+                <option value="ថ្ងៃ">កម្ចីបង់ថ្ងៃ (Daily)</option>
+                <option value="សប្តាហ៍">កម្ចីបង់សប្តាហ៍ (Weekly)</option>
+                <option value="កន្លះខែ">កម្ចីបង់កន្លះខែ (Bi-weekly)</option>
+                <option value="ខែ">កម្ចីបង់ខែ (Monthly)</option>
+                <option value="កសិកម្ម">កសិកម្ម (Agri)</option>
+                <option value="ឆ្នើម">ឆ្នើម (Premium)</option>
+                <option value="មធ្យម">មធ្យម (Medium)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="newPrincipal">ប្រាក់ដើមអនុម័ត ($)</label>
+              <input type="number" id="newPrincipal" step="0.01" placeholder="0.00">
+            </div>
+
+            <div class="form-group">
+              <label for="newPayoff">ប្រាក់ត្រូវបង់ផ្តាច់ ($)</label>
+              <input type="number" id="newPayoff" step="0.01" placeholder="0.00">
+            </div>
+
+            <div class="form-group">
+              <label for="newDaysLate">ថ្ងៃជំពាក់ (Days Late)</label>
+              <input type="number" id="newDaysLate" placeholder="0">
+            </div>
+
+            <div class="form-group">
+              <label for="newDueDate">ថ្ងៃត្រូវបង់ (Due Date)</label>
+              <input type="date" id="newDueDate">
+            </div>
+
+            <div class="form-group">
+              <label for="newTimesLate">ដង/ថ្ងៃយឺត</label>
+              <input type="text" id="newTimesLate" placeholder="ឧទាហរណ៍៖ 2 ដង">
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="reset" class="btn btn-secondary">កំណត់ឡើងវិញ (Reset)</button>
+            <button type="submit" id="btnSaveNewLoan" class="btn btn-primary">
+              <i class="fa-solid fa-floppy-disk"></i> រក្សាទុកកម្ចីថ្មី (Save to TiDB)
+            </button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- TAB 4: Import from Excel & Clear Old Data -->
+    <section id="tabImportManage" class="tab-content">
+      <!-- General Manager Import Permission Notice -->
+      <div id="gmImportNotice" style="display: none; margin-bottom: 16px; padding: 12px 16px; background: #fefce8; border: 1px solid #fef08a; border-radius: 8px; color: #854d0e; font-size: 0.88rem;">
+        <i class="fa-solid fa-circle-exclamation" style="font-size: 1rem; color: #ca8a04; margin-right: 6px;"></i>
+        <strong>សេចក្តីជូនដំណឹងតួនាទីអ្នកគ្រប់គ្រងទូទៅ៖</strong> លោកអ្នកត្រូវបានអនុញ្ញាតឱ្យនាំចូលតែទិន្នន័យ <strong>PAR Data (Import Loans)</strong> សម្រាប់សាខារបស់លោកអ្នកប៉ុណ្ណោះ។ មុខងារនាំចូលមន្ត្រី និងសម្អាតទិន្នន័យប្រព័ន្ធត្រូវបានចាក់សោរដោយសុវត្ថិភាព។
+      </div>
+
+      <div class="import-grid">
+        <!-- 1. Import Loans from Excel -->
+        <div class="panel" id="importLoansPanel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <i class="fa-solid fa-file-excel" style="color: #107c41;"></i>
+              <span>នាំចូលកម្ចី PAR ពី Excel (Import Loans)</span>
+            </div>
+            <a href="/api/template/loans" class="btn btn-secondary btn-sm" download>
+              <i class="fa-solid fa-download"></i> ទាញយកគំរូ Excel
+            </a>
+          </div>
+          <div class="panel-body">
+            <p class="import-hint">
+              គាំទ្រឯកសារ <code>.xlsx</code>, <code>.xls</code> ឬ <code>.csv</code> តាមទម្រង់ស្តង់ដារ <strong>២៣ ជួរឈរ</strong> (ល.រ, ភូមិ, លេខកូដកម្ចី, ឈ្មោះអតិថិជន, ទំលាក់ទុន, ថ្ងៃផុតកំណត់, ប្រាក់ដើមត្រូវបង់, ការប្រាក់, សេវា, ប្រាក់នៅត្រូវបង់សរុប, ប្រាក់ពិន័យ, រយះពេលនៅជំពាក់, ចំនួនថ្ងៃយឺត, មន្ត្រីឥណទាន, ថ្ងៃបង់ចុងក្រោយ, ប្រាក់ដើមនៅជំពាក់, ប្រាក់ត្រូវផ្តាច់...)។ ប្រព័ន្ធទាញទិន្នន័យស្វ័យប្រវត្តតាមក្បាលជួរឈរ ព្រមទាំងរក្សាទម្រង់បង្ហាញលើផ្ទាំងកម្មវិធីឱ្យស្អាតដូចដើម។
+            </p>
+            <form id="importLoansForm" onsubmit="handleImportLoans(event)">
+              <div class="file-drop-area">
+                <i class="fa-solid fa-cloud-arrow-up file-drop-icon"></i>
+                <input type="file" id="loanExcelFile" accept=".xlsx, .xls, .csv" required onchange="updateFileName(this, 'loanFileName')">
+                <div id="loanFileName" class="file-name-display">ជ្រើសរើសឯកសារ Excel កម្ចី...</div>
+              </div>
+              <!-- Branch Scope Selection (Auto-detect by default) -->
+              <div class="form-group" style="margin: 12px 0 8px 0;">
+                <label style="font-size: 0.88rem; font-weight: 600; color: #334155; display: flex; align-items: center; gap: 6px;">
+                  <i class="fa-solid fa-building-columns" style="color: #0284c7;"></i> សាខាដែលត្រូវនាំចូល (Branch Scope):
+                </label>
+                <select id="loanImportBranch" class="form-control" style="font-size: 0.88rem; padding: 7px 10px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc;">
+                  <option value="">-- ចាប់យកសាខាស្វ័យប្រវត្តិ (Auto-Detect Branch from Excel) --</option>
+                </select>
+                <small style="color: var(--text-muted); font-size: 0.78rem; display: block; margin-top: 3px;">
+                  * ប្រព័ន្ធនឹងចាប់សាខាស្វ័យប្រវត្តិ (Auto) ពីកូដកម្ចី/មន្ត្រី/ភូមិ ឬលោកអ្នកអាចជ្រើសរើសសាខាផ្ទាល់បាន។
+                </small>
+              </div>
+              <!-- Clear Old Branch Data Checkbox -->
+              <div class="checkbox-group" style="margin: 12px 0 16px 0; background: #fff5f5; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px;">
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                  <input type="checkbox" id="clearOldLoansCheck" checked style="cursor: pointer; width: 16px; height: 16px;">
+                  <span style="font-size: 0.9rem; font-weight: 700; color: #dc2626;">
+                    <i class="fa-solid fa-trash-can"></i>
+                    សម្អាតទិន្នន័យចាស់សម្រាប់តែសាខានេះ (Clear old loans for this branch only)
+                  </span>
+                </label>
+                <div style="color: #059669; margin-left: 24px; margin-top: 4px; font-size: 0.82rem; font-weight: 600;">
+                  ✔ លុបតែទិន្នន័យចាស់នៃសាខាដែលត្រូវនាំចូលប៉ុណ្ណោះ — ទិន្នន័យនៃសាខាផ្សេងទៀតនឹងត្រូវរក្សាទុកដដែល ១០០% មិនត្រូវបានលុបចេញឡើយ!
+                </div>
+              </div>
+              <button type="submit" id="btnImportLoans" class="btn btn-primary btn-block">
+                <i class="fa-solid fa-upload"></i> ចាប់ផ្តើមនាំចូលកម្ចី (Upload & Import)
+              </button>
+            </form>
+            <div id="loanImportSummary" class="import-summary-card" style="display: none;"></div>
+          </div>
+        </div>
+
+        <!-- 2. Import Staff / Credit Officers from Excel -->
+        <div class="panel" id="importStaffPanel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <i class="fa-solid fa-users" style="color: #0284c7;"></i>
+              <span>នាំចូលមន្ត្រីឥណទានពី Excel (Import Staff)</span>
+            </div>
+            <a href="/api/template/staff" class="btn btn-secondary btn-sm" download>
+              <i class="fa-solid fa-download"></i> ទាញយកគំរូ Staff
+            </a>
+          </div>
+          <div class="panel-body">
+            <p class="import-hint">
+              គាំទ្រជួរឈរតាមទម្រង់៖ <strong>Staff Name</strong>, <strong>Position</strong>, <strong>Branch name</strong>, <strong>Group chat ID</strong> (ប្រព័ន្ធទាញចូលតែជួរឈរត្រូវគ្នា និងរំលងជួរឈរលើសដោយសុវត្ថិភាព)។
+            </p>
+            <form id="importStaffForm" onsubmit="handleImportStaff(event)">
+              <div class="file-drop-area">
+                <i class="fa-solid fa-user-plus file-drop-icon" style="color: #0284c7;"></i>
+                <input type="file" id="staffExcelFile" accept=".xlsx, .xls, .csv" required onchange="updateFileName(this, 'staffFileName')">
+                <div id="staffFileName" class="file-name-display">ជ្រើសរើសឯកសារ Excel បុគ្គលិក...</div>
+              </div>
+              <div class="checkbox-group">
+                <label>
+                  <input type="checkbox" id="clearOldStaffCheck">
+                  សម្អាតបញ្ជីមន្ត្រីចាស់ៗមុននឹងនាំចូល (Clear existing staff first)
+                </label>
+              </div>
+              <button type="submit" id="btnImportStaff" class="btn btn-primary btn-block">
+                <i class="fa-solid fa-upload"></i> ចាប់ផ្តើមនាំចូលមន្ត្រី (Upload & Import)
+              </button>
+            </form>
+            <div id="staffImportSummary" class="import-summary-card" style="display: none;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2.2 Current Staff Directory Table -->
+      <div class="panel" id="staffDirectoryPanel" style="margin-bottom: 24px;">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-address-book" style="color: #0284c7;"></i>
+            <span>បញ្ជីបុគ្គលិក និងមន្ត្រីឥណទានក្នុងប្រព័ន្ធ (Staff Directory)</span>
+            <span id="staffCountBadge" class="badge badge-info" style="margin-left: 8px;">0 នាក់</span>
+          </div>
+          <div class="panel-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="syncStaffFromLoans()" title="ទាញឈ្មោះមន្ត្រីឥណទានពីបញ្ជីកម្ចីដោយស្វ័យប្រវត្តិ">
+              <i class="fa-solid fa-rotate"></i> ទាញពីកម្ចី (Sync from Loans)
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="openStaffModal()">
+              <i class="fa-solid fa-user-plus"></i> បន្ថែមមន្ត្រីឥណទាន (Add Staff)
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="loadStaffList()">
+              <i class="fa-solid fa-arrows-rotate"></i> ផ្ទុកទិន្នន័យឡើងវិញ (Refresh)
+            </button>
+          </div>
+        </div>
+        <div class="panel-body" style="padding: 0; overflow-x: auto;">
+          <table class="data-table" style="margin: 0; width: 100%;">
+            <thead>
+              <tr>
+                <th style="width: 60px; text-align: center;">ល.រ</th>
+                <th>Staff Name (ឈ្មោះបុគ្គលិក)</th>
+                <th>Position (តួនាទី)</th>
+                <th>Branch Name (សាខា)</th>
+                <th>Group Chat ID (Telegram)</th>
+                <th style="width: 80px; text-align: center;">សកម្មភាព</th>
+              </tr>
+            </thead>
+            <tbody id="staffTableBody">
+              <tr>
+                <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">
+                  <i class="fa-solid fa-spinner fa-spin"></i> កំពុងផ្ទុកបញ្ជីបុគ្គលិក...
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2.5 Auto-Clear Background Status & Manual Trigger -->
+      <div class="panel" style="margin-bottom: 24px; border-left: 4px solid var(--primary-color);">
+        <div class="panel-header">
+          <div class="panel-title">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            <span>ដំណើរការ Background Auto-Clear សម្រាប់ថ្ងៃបន្ទាប់ (Next Day Auto-Clear)</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="triggerManualAutoClear()">
+            <i class="fa-solid fa-arrows-rotate"></i> ដំណើរការ Auto-Clear ឥឡូវនេះ (Run Now)
+          </button>
+        </div>
+        <div class="panel-body">
+          <p style="color: var(--text-main); font-size: 0.95rem; line-height: 1.6;">
+            ⚙️ <strong>របៀបដំណើរការស្វ័យប្រវត្តិ៖</strong> រាល់កម្ចីដែលមន្ត្រីបានបញ្ចូលដំណោះស្រាយ និងសម្គាល់ <code>Remark = 1</code> (បានរាយការណ៍) ក្នុងថ្ងៃនេះ ប្រព័ន្ធនឹង<strong>សម្អាត និងកំណត់ត្រឡប់មកវិញដោយស្វ័យប្រវត្តិ (Reset is_reported = 0)</strong> នៅថ្ងៃបន្ទាប់ តាមរយៈ Background Process (ដំណើរការជាប្រចាំរៀងរាល់ ១៥ នាទី ឬពេលឆ្លងកាត់ថ្ងៃថ្មី) ដើម្បីឱ្យមន្ត្រីអាចតាមដានបំណុលយឺតយ៉ាវប្រចាំថ្ងៃបន្តទៀត។
+          </p>
+        </div>
+      </div>
+
+      <!-- 3. Clear Old Data / Danger Zone -->
+      <div class="panel danger-panel" id="dangerZonePanel">
+        <div class="panel-header danger-header">
+          <div class="panel-title text-danger">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span>សម្អាតទិន្នន័យចាស់ចេញពីប្រព័ន្ធ (Clear System Data / Danger Zone)</span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p style="color: var(--text-muted); margin-bottom: 16px;">
+            សូមប្រុងប្រយ័ត្ន! ការសម្អាតទិន្នន័យនឹងលុបទិន្នន័យចេញពី TiDB Database។ សូមជ្រើសរើសជម្រើសដែលអ្នកចង់សម្អាត៖
+          </p>
+
+          <div class="clear-actions-grid">
+            <div class="clear-card">
+              <h4><i class="fa-solid fa-rotate-left"></i> កំណត់កម្ចីឡើងវិញ (Reset Queue)</h4>
+              <p>កំណត់កម្ចីដែលបានដោះស្រាយរួច (is_reported = 1) ត្រឡប់មកក្នុងបញ្ជីតាមដានវិញទាំងអស់ ដោយមិនលុបទិន្នន័យណាមួយឡើយ។</p>
+              <button type="button" class="btn btn-warning" onclick="openClearConfirmModal('reset_queue', 'កំណត់កម្ចីទាំងអស់ត្រឡប់មកកាន់បញ្ជីតាមដានវិញ')">
+                <i class="fa-solid fa-rotate-left"></i> កំណត់ឡើងវិញ (Reset Queue)
+              </button>
+            </div>
+
+            <div class="clear-card">
+              <h4><i class="fa-solid fa-clock-rotate-left"></i> សម្អាតប្រវត្តិដោះស្រាយ PAR</h4>
+              <p>លុបកំណត់ត្រាដំណោះស្រាយការចុះជួប (par_records) ទាំងអស់ចេញពីប្រព័ន្ធ និងដាក់កម្ចីទាំងអស់មកជាមិនទាន់រាយការណ៍វិញ។</p>
+              <button type="button" class="btn btn-danger" onclick="openClearConfirmModal('par_records', 'សម្អាតប្រវត្តិដំណោះស្រាយ PAR ទាំងអស់')">
+                <i class="fa-solid fa-trash-can"></i> សម្អាតប្រវត្តិ PAR
+              </button>
+            </div>
+
+            <div class="clear-card">
+              <h4><i class="fa-solid fa-trash-can"></i> សម្អាតបញ្ជីកម្ចីទាំងអស់</h4>
+              <p>លុបទិន្នន័យកម្ចីយឺតយ៉ាវ (loans) និងកំណត់ត្រាដោះស្រាយទាំងអស់ចេញពី TiDB Database។</p>
+              <button type="button" class="btn btn-danger" onclick="openClearConfirmModal('loans', 'សម្អាតបញ្ជីកម្ចីទាំងអស់ចេញពី Database')">
+                <i class="fa-solid fa-trash"></i> សម្អាតកម្ចីទាំងអស់ (Clear Loans)
+              </button>
+            </div>
+
+            <div class="clear-card">
+              <h4><i class="fa-solid fa-skull-crossbones"></i> សម្អាតប្រព័ន្ធទាំងស្រុង (Full Reset)</h4>
+              <p>លុបទិន្នន័យកម្ចី, កំណត់ត្រា PAR, និងបញ្ជីបុគ្គលិកទាំងអស់ ដើម្បីចាប់ផ្តើមប្រព័ន្ធថ្មីពីដំបូង។</p>
+              <button type="button" class="btn btn-danger" onclick="openClearConfirmModal('all', 'សម្អាតទិន្នន័យប្រព័ន្ធទាំងមូល (Full System Reset)')">
+                <i class="fa-solid fa-power-off"></i> សម្អាតប្រព័ន្ធទាំងមូល (Full Reset)
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal: Clear Data Confirmation -->
+  <div id="clearConfirmModal" class="modal">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div class="modal-title text-danger">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span>បញ្ជាក់ការសម្អាតទិន្នន័យ (Confirm Deletion)</span>
+          </div>
+          <button class="btn-close-modal" onclick="closeClearConfirmModal()">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p id="clearModalDescription" style="font-size: 1.05rem; font-weight: 700; color: #b91c1c;"></p>
+          <p style="color: var(--text-muted); margin-top: 6px;">
+            ទិន្នន័យដែលបានលុប មិនអាចទាញត្រឡប់មកវិញបានឡើយ។ ដើម្បីបញ្ជាក់ សូមវាយពាក្យ <strong>CONFIRM</strong> ក្នុងប្រអប់ខាងក្រោម៖
+          </p>
+          <div class="form-group" style="margin-top: 14px;">
+            <input type="text" id="clearConfirmInput" placeholder="វាយ CONFIRM នៅទីនេះ..." style="font-weight: 700; letter-spacing: 1px;">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closeClearConfirmModal()">បោះបង់</button>
+          <button type="button" id="btnExecuteClear" class="btn btn-danger" onclick="executeClearData()">
+            <i class="fa-solid fa-trash"></i> បញ្ជាក់ការលុប (Confirm & Delete)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Payoff (បង់ដាច់) -->
+  <div id="payoffModal" class="modal">
+    <div class="modal-dialog" style="max-width: 500px;">
+      <div class="modal-content">
+        <div class="modal-header" style="background: linear-gradient(135deg, #16a34a 0%, #15803d 100%); color: #fff;">
+          <div class="modal-title" style="color: #fff;">
+            <i class="fa-solid fa-circle-check"></i>
+            <span>បញ្ជាក់ការបង់ដាច់ (Confirm Payoff)</span>
+          </div>
+          <button type="button" class="btn-close-modal" style="color: #fff;" onclick="closePayoffModal()">&times;</button>
+        </div>
+
+        <div class="modal-body" style="padding: 22px 20px;">
+          <input type="hidden" id="payoffModalLoanCode">
+          <input type="hidden" id="payoffModalCustName">
+
+          <!-- Confirmation Card -->
+          <div style="display: flex; gap: 16px; align-items: center; margin-bottom: 18px;">
+            <div style="background-color: #dcfce7; color: #16a34a; width: 52px; height: 52px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.6rem; flex-shrink: 0; box-shadow: 0 2px 6px rgba(22, 163, 74, 0.2);">
+              <i class="fa-solid fa-check-double"></i>
+            </div>
+            <div>
+              <div style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 2px;">តើអ្នកពិតជាចង់កំណត់អតិថិជន៖</div>
+              <div style="font-size: 1.15rem; font-weight: 700; color: #15803d;" id="payoffModalCustomerName">-</div>
+              <div style="font-size: 0.9rem; color: var(--text-muted);">
+                លេខកូដកម្ចី៖ <strong id="payoffModalLoanCodeDisplay" style="color: var(--primary-color); font-family: monospace;">-</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- Explanation box -->
+          <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; font-size: 0.92rem; line-height: 1.6; margin-bottom: 16px;">
+            <div style="display: flex; align-items: flex-start; gap: 10px; margin-bottom: 8px; color: #334155;">
+              <i class="fa-solid fa-circle-info" style="color: #0284c7; margin-top: 3px;"></i>
+              <span>ស្ថានភាពទិន្នន័យនឹងត្រូវបិទបញ្ចប់ <strong>(Closed)</strong>។</span>
+            </div>
+            <div style="display: flex; align-items: flex-start; gap: 10px; color: #334155;">
+              <i class="fa-solid fa-eye-slash" style="color: #ca8a04; margin-top: 3px;"></i>
+              <span>អតិថិជននេះនឹង <strong>មិនទាញមកបង្ហាញ</strong> ក្នុងរបាយការណ៍ PAR Report ទៀតឡើយ។</span>
+            </div>
+          </div>
+
+          <!-- Settle Note -->
+          <div class="form-group" style="margin-bottom: 0;">
+            <label style="font-size: 0.88rem; font-weight: 600;">សម្គាល់បន្ថែម (Settlement Note):</label>
+            <input type="text" id="payoffModalNote" value="បានបង់ផ្តាច់រួចរាល់ 100%" placeholder="ឧ. បានបង់ផ្តាច់">
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" onclick="closePayoffModal()">បោះបង់ (Cancel)</button>
+          <button type="button" id="btnConfirmPayoff" class="btn btn-success" onclick="executePayoff()">
+            <i class="fa-solid fa-check"></i> យល់ព្រមបង់ដាច់ (Confirm)
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit Credit Officer (Staff Member) -->
+  <div id="staffModal" class="modal">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div class="modal-title">
+            <i class="fa-solid fa-user-tie" style="color: #0284c7;"></i>
+            <span id="staffModalTitle">បន្ថែមមន្ត្រីឥណទាន (Add Credit Officer)</span>
+          </div>
+          <button type="button" class="btn-close-modal" onclick="closeStaffModal()">&times;</button>
+        </div>
+
+        <form id="staffForm" onsubmit="handleSaveStaff(event)">
+          <input type="hidden" id="staffModalId">
+          <div class="modal-body">
+            <!-- Row 1: Name & Position -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>ឈ្មោះមន្ត្រីឥណទាន / បុគ្គលិក <span class="required">*</span>:</label>
+                <input type="text" id="staffModalName" required placeholder="ឧទាហរណ៍៖ សុខ សាន">
+              </div>
+              <div class="form-group">
+                <label>តួនាទី (Position):</label>
+                <input type="text" id="staffModalPosition" placeholder="ឧទាហរណ៍៖ Credit Officer" list="staffPositionList">
+                <datalist id="staffPositionList">
+                  <option value="Credit Officer">
+                  <option value="Senior Credit Officer">
+                  <option value="Loan Officer">
+                  <option value="Branch Manager">
+                </datalist>
+              </div>
+            </div>
+
+            <!-- Row 2: Branch & Phone -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>ឈ្មោះសាខា (Branch Name):</label>
+                <input type="text" id="staffModalBranch" placeholder="ឧទាហរណ៍៖ សាខាក្រុងបាត់ដំបង">
+              </div>
+              <div class="form-group">
+                <label>លេខទូរស័ព្ទ (Phone Number):</label>
+                <input type="text" id="staffModalPhone" placeholder="ឧទាហរណ៍៖ 012 345 678">
+              </div>
+            </div>
+
+            <!-- Row 3: Telegram Chat ID -->
+            <div class="form-group">
+              <label>Group Chat ID (Telegram):</label>
+              <input type="text" id="staffModalChatId" placeholder="ឧទាហរណ៍៖ -1001234567890">
+              <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+                លេខសម្គាល់ក្រុមតេលេក្រាម (Telegram Group Chat ID) សម្រាប់ទទួលការជូនដំណឹង
+              </small>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeStaffModal()">បោះបង់ (Cancel)</button>
+            <button type="submit" id="btnSubmitStaff" class="btn btn-primary">
+              <i class="fa-solid fa-floppy-disk"></i> <span id="staffModalSubmitBtnText">រក្សាទុក (Save)</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Popup: Submit Reason & Solution -->
+  <div id="reasonModal" class="modal">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div class="modal-title">
+            <i class="fa-solid fa-pen-to-square"></i>
+            <span>បន្ថែមដំណោះស្រាយ និងកំណត់ត្រា (Add Solution)</span>
+          </div>
+          <button class="btn-close-modal" onclick="closeModal()">&times;</button>
+        </div>
+
+        <form id="reasonForm" onsubmit="handleSubmitReason(event)">
+          <div class="modal-body">
+            <!-- Row 1 -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>លេខកូដកម្ចី (Loan Code):</label>
+                <input type="text" id="modalLoanCode" readonly class="input-readonly">
+              </div>
+              <div class="form-group">
+                <label>ឈ្មោះអតិថិជន (Customer Name):</label>
+                <input type="text" id="modalCustomerName" readonly class="input-readonly">
+              </div>
+            </div>
+
+            <!-- Row 1.5: Phone & Guarantor -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>លេខទូរស័ព្ទ (Phone Number):</label>
+                <input type="text" id="modalCustomerPhone" readonly class="input-readonly">
+              </div>
+              <div class="form-group">
+                <label>អ្នកធានា (Guarantor):</label>
+                <input type="text" id="modalGuarantor" readonly class="input-readonly">
+              </div>
+            </div>
+
+            <!-- Row 2 -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>ឈ្មោះមន្ត្រីឥណទាន (Credit Officer) <span class="required">*</span>:</label>
+                <select id="modalCO" required>
+                  <option value="">-- ជ្រើសរើស (Select CO) --</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>កាលបរិច្ឆេទចុះជួប (Visit Date):</label>
+                <input type="date" id="modalMeetingDate">
+              </div>
+            </div>
+
+            <!-- Row 3 -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>កាលបរិច្ឆេទណាត់បង់ (Promise Date) <span class="required">*</span>:</label>
+                <input type="date" id="modalPaymentDate" required>
+              </div>
+              <div class="form-group">
+                <label>ចំនួនទឹកប្រាក់សន្យា (Promised Amount):</label>
+                <input type="number" id="modalPromisedAmount" step="any" min="0" placeholder="0.00">
+              </div>
+            </div>
+
+            <!-- Row 4: Solution -->
+            <div class="form-group">
+              <label>ដំណោះស្រាយ (Proposed Solution) <span class="required">*</span>:</label>
+              <textarea id="modalSolution" rows="4" required placeholder="សូមបញ្ចូលលម្អិតពីលទ្ធផលនៃការចុះជួប និងដំណោះស្រាយដែលបានព្រមព្រៀងជាមួយអតិថិជន..."></textarea>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeModal()">បោះបង់ (Cancel)</button>
+            <button type="submit" id="btnSubmitReason" class="btn btn-success">
+              <i class="fa-solid fa-check"></i> រក្សាទុកទិន្នន័យ (Save to TiDB)
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast">
+    <i id="toastIcon" class="fa-solid fa-circle-check"></i>
+    <span id="toastMessage">សារជូនដំណឹង</span>
+  </div>
+
+  <!-- Modal: Telegram Report Dispatcher -->
+  <div id="telegramModal" class="modal">
+    <div class="modal-dialog" style="max-width: 640px;">
+      <div class="modal-content">
+        <div class="modal-header" style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #fff;">
+          <div class="modal-title" style="color: #fff;">
+            <i class="fa-brands fa-telegram" style="font-size: 1.4rem;"></i>
+            <span>ផ្ញើរបាយការណ៍ទៅ Telegram Group</span>
+          </div>
+          <button type="button" class="btn-close-modal" style="color: #fff;" onclick="closeTelegramModal()">&times;</button>
+        </div>
+
+        <form id="telegramForm" onsubmit="handleSendTelegramReport(event)">
+          <div class="modal-body">
+            <!-- Target Summary Alert -->
+            <div id="telegramAlertSummary" style="background-color: #f0f9ff; border-left: 4px solid #0284c7; padding: 12px 14px; border-radius: 6px; margin-bottom: 16px; font-size: 0.95rem;">
+              <i class="fa-solid fa-spinner fa-spin" style="color: #0284c7;"></i>
+              កំពុងត្រួតពិនិត្យបញ្ជីអតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់...
+            </div>
+
+            <!-- Row 1: Branch Selector & Chat ID -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label>ជ្រើសរើសសាខា (Select Branch) <span class="required">*</span>:</label>
+                <select id="tgBranchSelect" required onchange="handleTelegramBranchChange()">
+                  <option value="">-- កំពុងទាញបញ្ជីសាខា... --</option>
+                </select>
+                <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+                  ជ្រើសរើសសាខាដើម្បីផ្ញើរបាយការណ៍ចូលគ្រុប Telegram របស់សាខានោះ
+                </small>
+              </div>
+              <div class="form-group">
+                <label>Telegram Group Chat ID របស់សាខា <span class="required">*</span>:</label>
+                <input type="text" id="tgChatId" required placeholder="ឧ. -1001234567890">
+                <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+                  លេខសម្គាល់ក្រុម Telegram (Chat ID ភ្ជាប់ជាមួយសាខា)
+                </small>
+              </div>
+            </div>
+
+            <!-- Bot Token Setting (Collapsible) -->
+            <div style="margin-bottom: 14px; background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
+              <details style="font-size: 0.88rem; cursor: pointer;">
+                <summary style="font-weight: 600; color: #0284c7; outline: none;">
+                  <i class="fa-solid fa-gear"></i> ការកំណត់ Telegram Bot Token (ចុចទីនេះដើម្បីមើល/កែប្រែ)
+                </summary>
+                <div style="margin-top: 10px;">
+                  <label style="font-size: 0.82rem; font-weight: 600; color: var(--text-color);">Telegram Bot Token:</label>
+                  <input type="text" id="tgBotToken" required placeholder="ឧ. 123456789:ABCdefGhI..." autocomplete="off">
+                  <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+                    Bot Token បង្កើតពី <a href="https://t.me/BotFather" target="_blank" style="color: #0284c7; text-decoration: underline;">@BotFather</a>
+                  </small>
+                  <div style="margin-top: 8px; display: flex; align-items: center; gap: 8px;">
+                    <input type="checkbox" id="tgSaveSettings" checked style="width: auto; cursor: pointer;">
+                    <label for="tgSaveSettings" style="cursor: pointer; margin: 0; font-size: 0.85rem; color: var(--text-muted);">
+                      ចងចាំ Bot Token និង Chat ID នេះក្នុងប្រព័ន្ធ (Save for next time)
+                    </label>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- Message Preview Box -->
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <label style="margin: 0;">ទម្រង់សារដែលត្រូវផ្ញើ (Message Preview):</label>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.75rem;" onclick="generateTelegramPreview()">
+                  <i class="fa-solid fa-arrows-rotate"></i> ផ្ទុកសារឡើងវិញ
+                </button>
+              </div>
+              <div id="tgMessagePreview" style="background-color: #1e293b; color: #f8fafc; padding: 14px; border-radius: 8px; font-family: 'Consolas', 'Courier New', monospace; font-size: 0.85rem; max-height: 200px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; border: 1px solid #334155;">
+                កំពុងបង្កើតទម្រង់សារ...
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="closeTelegramModal()">បោះបង់ (Cancel)</button>
+            <button type="submit" id="btnSendTelegram" class="btn btn-info" style="background-color: #0284c7; color: white;">
+              <i class="fa-brands fa-telegram"></i> <span>ផ្ញើសារទៅ Telegram (Send Now)</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Mobile Phone Access QR Code -->
+  <div id="qrModal" class="modal">
+    <div class="modal-dialog" style="max-width: 440px;">
+      <div class="modal-content">
+        <div class="modal-header">
+          <div class="modal-title">
+            <i class="fa-solid fa-mobile-screen-button"></i>
+            <span>តំណភ្ជាប់ប្រើប្រាស់លើទូរស័ព្ទដៃ (Mobile Access)</span>
+          </div>
+          <button class="btn-close-modal" onclick="closeQrModal()">&times;</button>
+        </div>
+        <div class="modal-body" style="text-align: center; padding: 22px 18px;">
+          <p style="font-size: 0.92rem; color: var(--text-main); margin-bottom: 14px;">
+            សូមភ្ជាប់ទូរស័ព្ទដៃជាមួយ <strong>Wi-Fi តែមួយជាមួយកុំព្យូទ័រ</strong> បន្ទាប់មក Scan QR Code ឬបើក Link ខាងក្រោម៖
+          </p>
+          <div style="background: #fff; padding: 12px; border: 2px dashed #cbd5e1; border-radius: 12px; display: inline-block; margin-bottom: 14px; box-shadow: var(--shadow-sm);">
+            <img id="qrCodeImg" src="" alt="Mobile QR Code" style="width: 200px; height: 200px; display: block; border-radius: 8px;">
+          </div>
+          <div class="form-group" style="text-align: left; margin-bottom: 12px;">
+            <label style="font-size: 0.85rem; font-weight: 600; color: var(--text-muted);">Link សម្រាប់បើកក្នុង Chrome / Safari:</label>
+            <div style="display: flex; gap: 8px;">
+              <input type="text" id="mobileUrlInput" readonly class="input-readonly" style="font-weight: 700; color: var(--primary-color); flex: 1;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="copyMobileUrl()" title="ចម្លង Link">
+                <i class="fa-solid fa-copy"></i> Copy
+              </button>
+            </div>
+          </div>
+          <div style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.4; background: #f8fafc; padding: 10px; border-radius: 8px; text-align: left;">
+            💡 <strong>គន្លឹះ៖</strong> នៅពេលបើកក្នុងទូរស័ព្ទដៃ លោកអ្នកអាចចុច <em>"Add to Home Screen"</em> ដើម្បីប្រើប្រាស់ដូចជា App ទូរស័ព្ទបានយ៉ាងងាយស្រួល។
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary btn-block" onclick="closeQrModal()">យល់ព្រម (Done)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: User Profile & Role Selection Login -->
+  <div id="loginModal" class="modal" style="z-index: 1060;">
+    <div class="modal-dialog" style="max-width: 520px;">
+      <div class="modal-content" style="border-radius: 14px; overflow: hidden; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.25);">
+        <div class="modal-header" style="background: linear-gradient(135deg, #1e3a8a, #0284c7); color: white; padding: 18px 20px;">
+          <div class="modal-title" style="display: flex; align-items: center; gap: 10px; font-size: 1.15rem; font-weight: 700;">
+            <i class="fa-solid fa-shield-halved" style="font-size: 1.4rem; color: #fde047;"></i>
+            <div>
+              <div>ផ្ទៀងផ្ទាត់ចូលប្រើប្រាស់តាមតួនាទី (User Verification)</div>
+              <div style="font-size: 0.78rem; font-weight: normal; opacity: 0.9; margin-top: 2px;">ជ្រើសរើសសាខា តួនាទី និងឈ្មោះដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិប្រើប្រាស់</div>
+            </div>
+          </div>
+          <button type="button" id="btnLoginModalClose" class="btn-close-modal" onclick="handleDeclineLogin()" style="color: white;" title="បដិសេធ / មិនចូលប្រើ">&times;</button>
+        </div>
+
+        <form id="loginForm" onsubmit="handleLoginSubmit(event)">
+          <div class="modal-body" style="padding: 22px 20px;">
+            
+            <!-- 1. Branch Name Selection -->
+            <div class="form-group" style="margin-bottom: 16px;">
+              <label for="loginBranchSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
+                <i class="fa-solid fa-building-columns" style="color: #0284c7;"></i>
+                <span>ឈ្មោះសាខា (Branch Name) <span class="required">*</span></span>
+              </label>
+              <select id="loginBranchSelect" class="form-control" required onchange="handleLoginBranchOrRoleChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
+                <option value="">-- សូមជ្រើសរើសសាខា (Select Branch) --</option>
+                <option value="កំពង់ត្រាច">សាខាកំពង់ត្រាច</option>
+                <option value="អង្គរជ័យ">សាខាអង្គរជ័យ</option>
+                <option value="all">ទូទាំងស្ថាប័ន / គ្រប់សាខា (Admin Only)</option>
+              </select>
+            </div>
+
+            <!-- 2. Role Selection -->
+            <div class="form-group" style="margin-bottom: 16px;">
+              <label for="loginRoleSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
+                <i class="fa-solid fa-user-tag" style="color: #0284c7;"></i>
+                <span>តួនាទី (Role) <span class="required">*</span></span>
+              </label>
+              <select id="loginRoleSelect" class="form-control" required onchange="handleLoginBranchOrRoleChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
+                <option value="">-- សូមជ្រើសរើសតួនាទី (Select Role) --</option>
+                <option value="មន្ត្រីឥណទាន">មន្ត្រីឥណទាន (Credit Officer) - យឺត ១ ថ្ងៃ</option>
+                <option value="ប្រធានមន្ត្រីឥណទាន">ប្រធានមន្ត្រីឥណទាន (Senior Credit Officer) - យឺត ២ ដល់ ៣ ថ្ងៃ</option>
+                <option value="ប្រធានសាខា">ប្រធានសាខា (Branch Manager) - យឺត ៤ ថ្ងៃឡើង</option>
+                <option value="អ្នកគ្រប់គ្រងទូទៅ">អ្នកគ្រប់គ្រងទូទៅ (General Manager) - មើលបានទាំងអស់ & នាំចូល PAR</option>
+                <option value="Admin">Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) - មើលបានគ្រប់ទិន្នន័យ</option>
+              </select>
+            </div>
+
+            <!-- 3. Staff Name Selection -->
+            <div class="form-group" style="margin-bottom: 16px;">
+              <label for="loginStaffSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
+                <i class="fa-solid fa-user" style="color: #0284c7;"></i>
+                <span>ឈ្មោះបុគ្គលិក (Staff Name) <span class="required">*</span></span>
+              </label>
+              <select id="loginStaffSelect" class="form-control" required style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
+                <option value="">-- សូមជ្រើសរើសឈ្មោះបុគ្គលិក --</option>
+              </select>
+            </div>
+
+            <!-- 4. Dynamic Scope Explanation Box -->
+            <div id="loginScopeNoticeCard" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; font-size: 0.86rem; line-height: 1.5; color: #334155;">
+              <div style="font-weight: 700; color: #0284c7; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+                <i class="fa-solid fa-circle-info"></i>
+                <span>សិទ្ធិ និងលក្ខខណ្ឌបង្ហាញទិន្នន័យ (Role Permission & Scope):</span>
+              </div>
+              <div id="loginScopeNoticeText">
+                សូមជ្រើសរើសសាខា និងតួនាទី ដើម្បីពិនិត្យសិទ្ធិប្រើប្រាស់។
+              </div>
+            </div>
+
+          </div>
+
+          <div class="modal-footer" style="padding: 14px 20px; background: #f1f5f9; display: flex; justify-content: flex-end; gap: 10px;">
+            <button type="button" id="btnCancelLoginModal" class="btn btn-secondary" onclick="handleDeclineLogin()" style="background: #e2e8f0; color: #1e293b; border: 1px solid #cbd5e1; font-weight: 600;">
+              <i class="fa-solid fa-xmark"></i> បដិសេធ / មិនចូលប្រើ (Cancel)
+            </button>
+            <button type="submit" id="btnLoginSubmit" class="btn btn-primary" style="min-width: 170px; font-weight: 600;">
+              <i class="fa-solid fa-shield-check"></i> <span>ផ្ទៀងផ្ទាត់ និងចូលប្រើ (Verify)</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fullscreen Lockdown Overlay when access is declined / system is closed -->
+  <div id="systemClosedOverlay" style="display: none; position: fixed; inset: 0; z-index: 1045; background: radial-gradient(circle at 50% 35%, #1e293b, #090d16); color: #fff; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px;">
+    <div style="background: rgba(239, 68, 68, 0.12); border: 2px solid rgba(239, 68, 68, 0.5); border-radius: 50%; width: 92px; height: 92px; display: flex; align-items: center; justify-content: center; margin-bottom: 22px; box-shadow: 0 0 35px rgba(239, 68, 68, 0.3);">
+      <i class="fa-solid fa-lock" style="font-size: 2.6rem; color: #ef4444;"></i>
+    </div>
+    <h2 style="font-size: 1.85rem; font-weight: 800; color: #f8fafc; margin-bottom: 12px; letter-spacing: -0.5px;">
+      ប្រព័ន្ធត្រូវបានបិទ (System Closed)
+    </h2>
+    <p style="font-size: 1.02rem; color: #94a3b8; max-width: 520px; line-height: 1.7; margin-bottom: 28px;">
+      លោកអ្នកបានបដិសេធការផ្ទៀងផ្ទាត់ចូលប្រើប្រាស់។ ដើម្បីសុវត្ថិភាពទិន្នន័យឥណទាន និងព័ត៌មានអតិថិជន ប្រព័ន្ធត្រូវបានបិទការចូលដំណើរការទាំងស្រុង។
+    </p>
+    <div style="display: flex; gap: 14px; flex-wrap: wrap; justify-content: center;">
+      <button type="button" onclick="openLoginModal(false)" class="btn btn-primary" style="padding: 12px 28px; font-size: 1rem; font-weight: 700; border-radius: 10px; display: inline-flex; align-items: center; gap: 10px; box-shadow: 0 4px 14px rgba(2, 132, 199, 0.4);">
+        <i class="fa-solid fa-shield-halved"></i> ផ្ទៀងផ្ទាត់ និងបើកប្រព័ន្ធឡើងវិញ
+      </button>
+      <button type="button" onclick="closeBrowserTab()" class="btn btn-secondary" style="padding: 12px 24px; font-size: 1rem; font-weight: 600; border-radius: 10px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #e2e8f0; display: inline-flex; align-items: center; gap: 8px;">
+        <i class="fa-solid fa-power-off"></i> បិទផ្ទាំងនេះ (Close Tab)
+      </button>
+    </div>
+  </div>
+
+  <script src="js/app.js?v=3.0"></script>
+</body>
+</html>

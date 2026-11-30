@@ -1,0 +1,8 @@
+node_modules/
+.env
+*.log
+system.log
+public_url.txt
+cloudflared.exe
+.DS_Store
+Thumbs.db

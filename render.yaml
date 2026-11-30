@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: loan-par-system
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_HOST
+        value: gateway01.ap-southeast-1.prod.aws.tidbcloud.com
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_USER
+        value: 3RG6UUYVMdy7qNB.root
+      - key: DB_PASSWORD
+        value: 8DlJYztbe8aFdwaN
+      - key: DB_NAME
+        value: loan_par_db
+      - key: DB_SSL
+        value: "true"
+      - key: TELEGRAM_BOT_TOKEN
+        value: 8322525695:AAG3BUDDv1maFLkZBhNV8UxFj7Xsmkpdz-U
+      - key: TELEGRAM_CHAT_ID
+        value: "-1004430749451"
