@@ -113,7 +113,12 @@ router.get('/system/network-info', (req, res) => {
     }
   } catch (e) {}
 
-  const mobileUrl = publicTunnelUrl || `http://${localIp}:${port}`;
+  const host = req.headers['x-forwarded-host'] || req.headers.host || '';
+  const protocol = req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
+  const isCloudHost = host && !host.includes('localhost') && !host.includes('127.0.0.1') && !host.startsWith('192.168.') && !host.startsWith('10.');
+  const cloudUrl = process.env.RENDER_EXTERNAL_URL || (isCloudHost ? `${protocol}://${host}` : null);
+
+  const mobileUrl = cloudUrl || publicTunnelUrl || `http://${localIp}:${port}`;
   res.json({
     success: true,
     localIp,

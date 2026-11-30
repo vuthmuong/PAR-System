@@ -2167,6 +2167,16 @@ async function openQrModal() {
   const urlInput = document.getElementById('mobileUrlInput');
   const qrImg = document.getElementById('qrCodeImg');
 
+  const isCloudHost = window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && !window.location.hostname.startsWith('192.168.') && !window.location.hostname.startsWith('10.');
+  if (isCloudHost) {
+    const liveUrl = window.location.origin;
+    urlInput.value = liveUrl;
+    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(liveUrl)}`;
+    modal.classList.add('show');
+    document.body.classList.add('modal-open');
+    return;
+  }
+
   try {
     const res = await fetch('/api/system/network-info');
     const data = await res.json();
