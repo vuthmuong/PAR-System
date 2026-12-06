@@ -16,16 +16,19 @@ USE loan_par_db;
 -- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS credit_officers (
     id INT AUTO_INCREMENT PRIMARY KEY,
+    staff_code VARCHAR(50) DEFAULT NULL COMMENT 'លេខកូដបុគ្គលិក / Staff Code',
     name VARCHAR(150) NOT NULL UNIQUE COMMENT 'ឈ្មោះបុគ្គលិក / Staff Name',
     position VARCHAR(100) DEFAULT NULL COMMENT 'តួនាទី / Position',
     branch_name VARCHAR(150) DEFAULT NULL COMMENT 'ឈ្មោះសាខា / Branch Name',
+    passcode VARCHAR(255) DEFAULT NULL COMMENT 'លេខកូដសំងាត់ចូលប្រើ / Login Passcode (Branch + Staff Code)',
     group_chat_id VARCHAR(100) DEFAULT NULL COMMENT 'Group chat ID (Telegram Chat ID)',
     phone VARCHAR(50) DEFAULT NULL COMMENT 'លេខទូរស័ព្ទ',
     status ENUM('active', 'inactive') DEFAULT 'active' COMMENT 'ស្ថានភាពការងារ',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     KEY idx_co_status (status),
-    KEY idx_branch (branch_name)
+    KEY idx_branch (branch_name),
+    KEY idx_staff_code (staff_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ---------------------------------------------------------------------

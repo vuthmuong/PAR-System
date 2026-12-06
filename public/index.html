@@ -16,7 +16,7 @@
   <!-- Chart.js for Visual Analytics -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=2.3">
+  <link rel="stylesheet" href="css/style.css?v=2.4">
 </head>
 <body>
 
@@ -148,6 +148,21 @@
       <span>ប្តូរម៉ឺនុយ</span>
       <i class="fa-solid fa-chevron-down" style="font-size: 0.72rem;"></i>
     </button>
+  </div>
+
+  <!-- Critical Database Disconnect Warning Banner (Prevents silent data loss) -->
+  <div id="dbDisconnectedBanner" class="db-disconnect-banner" role="alert" style="display: none;">
+    <div class="db-disconnect-banner-inner">
+      <div class="db-disconnect-text">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <span id="dbDisconnectedBannerMsg">
+          ⚠️ មិនអាចភ្ជាប់ទៅ TiDB Cloud Database បានទេ — ការរក្សាទុកទិន្នន័យត្រូវបានផ្អាកបណ្ដោះអាសន្ន ដើម្បីការពារការបាត់បង់ទិន្នន័យ! សូមពិនិត្យអ៊ីនធឺណិត រួចចុចភ្ជាប់ឡើងវិញ។
+        </span>
+      </div>
+      <button type="button" id="btnReconnectDb" class="btn-reconnect-db" onclick="reconnectDatabase()">
+        <i class="fa-solid fa-plug-circle-bolt"></i> ភ្ជាប់ TiDB ឡើងវិញ (Reconnect)
+      </button>
+    </div>
   </div>
 
   <main class="main-container">
@@ -361,6 +376,9 @@
             <button class="btn btn-primary" onclick="fetchReportData()">
               <i class="fa-solid fa-filter"></i> ស្វែងរក
             </button>
+            <button type="button" class="btn btn-secondary" onclick="showAllReportDates()" title="បង្ហាញកំណត់ត្រា PAR ទាំងអស់ដោយមិនកំណត់ថ្ងៃណាត់បង់">
+              <i class="fa-solid fa-list"></i> បង្ហាញទាំងអស់
+            </button>
             <button type="button" class="btn btn-info" style="background-color: #0284c7; color: #fff;" onclick="openTelegramModal()" title="ផ្ញើរបាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់ទៅ Telegram Group">
               <i class="fa-brands fa-telegram"></i> ផ្ញើទៅ Telegram
             </button>
@@ -562,7 +580,7 @@
           </div>
           <div class="panel-body">
             <p class="import-hint">
-              គាំទ្រជួរឈរតាមទម្រង់៖ <strong>Staff Name</strong>, <strong>Position</strong>, <strong>Branch name</strong>, <strong>Group chat ID</strong> (ប្រព័ន្ធទាញចូលតែជួរឈរត្រូវគ្នា និងរំលងជួរឈរលើសដោយសុវត្ថិភាព)។
+              គាំទ្រជួរឈរតាមទម្រង់៖ <strong>Staff Code</strong>, <strong>Staff Name</strong>, <strong>Position</strong>, <strong>Branch name</strong>, <strong>Group chat ID</strong> (ប្រព័ន្ធនឹងបង្កើតលេខកូដបុគ្គលិក និង<strong>លេខសំងាត់ = ឈ្មោះសាខា + លេខកូដបុគ្គលិក</strong> ដោយស្វ័យប្រវត្តិ)។
             </p>
             <form id="importStaffForm" onsubmit="handleImportStaff(event)">
               <div class="file-drop-area">
@@ -594,6 +612,9 @@
             <span id="staffCountBadge" class="badge badge-info" style="margin-left: 8px;">0 នាក់</span>
           </div>
           <div class="panel-actions" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button type="button" id="btnToggleAllPasscodes" class="btn btn-secondary btn-sm" onclick="toggleStaffPasscodeVisibility()" aria-pressed="true" title="លាក់ ឬបង្ហាញលេខសំងាត់ក្នុងតារាង">
+              <i class="fa-solid fa-eye-slash"></i> <span>លាក់លេខសំងាត់</span>
+            </button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="syncStaffFromLoans()" title="ទាញឈ្មោះមន្ត្រីឥណទានពីបញ្ជីកម្ចីដោយស្វ័យប្រវត្តិ">
               <i class="fa-solid fa-rotate"></i> ទាញពីកម្ចី (Sync from Loans)
             </button>
@@ -609,17 +630,19 @@
           <table class="data-table" style="margin: 0; width: 100%;">
             <thead>
               <tr>
-                <th style="width: 60px; text-align: center;">ល.រ</th>
+                <th style="width: 55px; text-align: center;">ល.រ</th>
+                <th style="width: 110px;">លេខកូដ (Code)</th>
                 <th>Staff Name (ឈ្មោះបុគ្គលិក)</th>
                 <th>Position (តួនាទី)</th>
                 <th>Branch Name (សាខា)</th>
+                <th>លេខសំងាត់ (Passcode)</th>
                 <th>Group Chat ID (Telegram)</th>
-                <th style="width: 80px; text-align: center;">សកម្មភាព</th>
+                <th style="width: 85px; text-align: center;">សកម្មភាព</th>
               </tr>
             </thead>
             <tbody id="staffTableBody">
               <tr>
-                <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">
+                <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 20px;">
                   <i class="fa-solid fa-spinner fa-spin"></i> កំពុងផ្ទុកបញ្ជីបុគ្គលិក...
                 </td>
               </tr>
@@ -798,43 +821,68 @@
           <button type="button" class="btn-close-modal" onclick="closeStaffModal()">&times;</button>
         </div>
 
-        <form id="staffForm" onsubmit="handleSaveStaff(event)">
+        <form id="staffForm" method="POST" onsubmit="handleSaveStaff(event)">
           <input type="hidden" id="staffModalId">
           <div class="modal-body">
-            <!-- Row 1: Name & Position -->
+            <!-- Row 1: Staff Code & Name -->
             <div class="modal-form-row">
               <div class="form-group">
-                <label>ឈ្មោះមន្ត្រីឥណទាន / បុគ្គលិក <span class="required">*</span>:</label>
-                <input type="text" id="staffModalName" required placeholder="ឧទាហរណ៍៖ សុខ សាន">
+                <label for="staffModalCode">លេខកូដបុគ្គលិក (Staff Code):</label>
+                <input type="text" id="staffModalCode" name="staffCode" placeholder="ទុកទំនេរដើម្បីបង្កើតស្វ័យប្រវត្តិ (ឧ. 012)" autocorrect="off" autocapitalize="none" spellcheck="false" oninput="handleStaffPasscodePreview()">
               </div>
               <div class="form-group">
-                <label>តួនាទី (Position):</label>
-                <input type="text" id="staffModalPosition" placeholder="ឧទាហរណ៍៖ Credit Officer" list="staffPositionList">
+                <label for="staffModalName">ឈ្មោះមន្ត្រីឥណទាន / បុគ្គលិក <span class="required">*</span>:</label>
+                <input type="text" id="staffModalName" name="name" required placeholder="ឧទាហរណ៍៖ សុខ សាន">
+              </div>
+            </div>
+
+            <!-- Row 2: Position & Branch -->
+            <div class="modal-form-row">
+              <div class="form-group">
+                <label for="staffModalPosition">តួនាទី (Position):</label>
+                <input type="text" id="staffModalPosition" name="position" placeholder="ឧទាហរណ៍៖ Credit Officer" list="staffPositionList" oninput="handleStaffPasscodePreview()">
                 <datalist id="staffPositionList">
                   <option value="Credit Officer">
+                  <option value="មន្ត្រីឥណទាន">
                   <option value="Senior Credit Officer">
-                  <option value="Loan Officer">
+                  <option value="ប្រធានមន្ត្រីឥណទាន">
                   <option value="Branch Manager">
+                  <option value="ប្រធានសាខា">
+                  <option value="General Manager">
+                  <option value="អ្នកគ្រប់គ្រងទូទៅ">
+                  <option value="Admin">
                 </datalist>
               </div>
+              <div class="form-group">
+                <label for="staffModalBranch">ឈ្មោះសាខា (Branch Name):</label>
+                <input type="text" id="staffModalBranch" name="branchName" placeholder="ឧទាហរណ៍៖ កំពង់ត្រាច" oninput="handleStaffPasscodePreview()">
+              </div>
             </div>
 
-            <!-- Row 2: Branch & Phone -->
+            <!-- Row 3: Auto-generated Passcode & Phone -->
             <div class="modal-form-row">
               <div class="form-group">
-                <label>ឈ្មោះសាខា (Branch Name):</label>
-                <input type="text" id="staffModalBranch" placeholder="ឧទាហរណ៍៖ សាខាក្រុងបាត់ដំបង">
+                <label for="staffModalPasscode">លេខសំងាត់ចូលប្រើ (Passcode):</label>
+                <div class="passcode-input-wrap">
+                  <input type="text" id="staffModalPasscode" name="passcode" placeholder="ផ្គុំស្វ័យប្រវត្តិ៖ ឈ្មោះសាខា + លេខកូដ" autocorrect="off" autocapitalize="none" spellcheck="false" oninput="markStaffPasscodeManual()">
+                  <button type="button" class="btn-passcode-action" onclick="resetStaffPasscodeAuto()" title="បង្កើតឡើងវិញពី ឈ្មោះសាខា + លេខកូដ">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                  </button>
+                </div>
+                <small style="color: var(--text-muted); display: block; margin-top: 4px;">
+                  ផ្គុំស្វ័យប្រវត្តិដោយ <strong>ឈ្មោះសាខា + លេខកូដបុគ្គលិក</strong> (រក្សាទុកក្នុងបញ្ជីសម្រាប់ Admin មើល)
+                </small>
               </div>
               <div class="form-group">
-                <label>លេខទូរស័ព្ទ (Phone Number):</label>
-                <input type="text" id="staffModalPhone" placeholder="ឧទាហរណ៍៖ 012 345 678">
+                <label for="staffModalPhone">លេខទូរស័ព្ទ (Phone Number):</label>
+                <input type="tel" id="staffModalPhone" name="phone" placeholder="ឧទាហរណ៍៖ 012 345 678">
               </div>
             </div>
 
-            <!-- Row 3: Telegram Chat ID -->
+            <!-- Row 4: Telegram Chat ID -->
             <div class="form-group">
-              <label>Group Chat ID (Telegram):</label>
-              <input type="text" id="staffModalChatId" placeholder="ឧទាហរណ៍៖ -1001234567890">
+              <label for="staffModalChatId">Group Chat ID (Telegram):</label>
+              <input type="text" id="staffModalChatId" name="groupChatId" placeholder="ឧទាហរណ៍៖ -1001234567890" autocorrect="off" spellcheck="false">
               <small style="color: var(--text-muted); display: block; margin-top: 4px;">
                 លេខសម្គាល់ក្រុមតេលេក្រាម (Telegram Group Chat ID) សម្រាប់ទទួលការជូនដំណឹង
               </small>
@@ -1065,73 +1113,95 @@
     </div>
   </div>
 
-  <!-- Modal: User Profile & Role Selection Login -->
+  <!-- Modal: User Verification (Select Staff Name & Enter Passcode) -->
   <div id="loginModal" class="modal" style="z-index: 1060;">
     <div class="modal-dialog" style="max-width: 520px;">
       <div class="modal-content" style="border-radius: 14px; overflow: hidden; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.25);">
-        <div class="modal-header" style="background: linear-gradient(135deg, #1e3a8a, #0284c7); color: white; padding: 18px 20px;">
-          <div class="modal-title" style="display: flex; align-items: center; gap: 10px; font-size: 1.15rem; font-weight: 700;">
+        <div class="modal-header" style="background: linear-gradient(135deg, #1e3a8a, #0284c7); color: #ffffff; padding: 18px 20px;">
+          <div class="modal-title" id="loginModalHeading" style="display: flex; align-items: center; gap: 10px; font-size: 1.15rem; font-weight: 700; color: #ffffff;">
             <i class="fa-solid fa-shield-halved" style="font-size: 1.4rem; color: #fde047;"></i>
             <div>
-              <div>ផ្ទៀងផ្ទាត់ចូលប្រើប្រាស់តាមតួនាទី (User Verification)</div>
-              <div style="font-size: 0.78rem; font-weight: normal; opacity: 0.9; margin-top: 2px;">ជ្រើសរើសសាខា តួនាទី និងឈ្មោះដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិប្រើប្រាស់</div>
+              <div style="color: #ffffff;">ផ្ទៀងផ្ទាត់ចូលប្រើប្រាស់ប្រព័ន្ធ (User Verification)</div>
+              <div style="font-size: 0.78rem; font-weight: normal; color: rgba(255, 255, 255, 0.92); margin-top: 2px;">ជ្រើសរើសឈ្មោះបុគ្គលិក រួចបញ្ចូលលេខសំងាត់ដើម្បីផ្ទៀងផ្ទាត់សិទ្ធិប្រើប្រាស់</div>
             </div>
           </div>
-          <button type="button" id="btnLoginModalClose" class="btn-close-modal" onclick="handleDeclineLogin()" style="color: white;" title="បដិសេធ / មិនចូលប្រើ">&times;</button>
+          <button type="button" id="btnLoginModalClose" class="btn-close-modal" onclick="handleDeclineLogin()" style="color: white;" title="បដិសេធ / មិនចូលប្រើ" aria-label="បិទផ្ទាំងផ្ទៀងផ្ទាត់">&times;</button>
         </div>
 
-        <form id="loginForm" onsubmit="handleLoginSubmit(event)">
+        <form id="loginForm" action="/api/auth/verify" method="POST" aria-labelledby="loginModalHeading" onsubmit="handleLoginSubmit(event)">
           <div class="modal-body" style="padding: 22px 20px;">
             
-            <!-- 1. Branch Name Selection -->
+            <!-- 1. Branch Filter (Optional shortcut to filter Staff Name list) -->
             <div class="form-group" style="margin-bottom: 16px;">
               <label for="loginBranchSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
                 <i class="fa-solid fa-building-columns" style="color: #0284c7;"></i>
-                <span>ឈ្មោះសាខា (Branch Name) <span class="required">*</span></span>
+                <span>ឈ្មោះសាខា (Branch Filter)</span>
               </label>
-              <select id="loginBranchSelect" class="form-control" required onchange="handleLoginBranchOrRoleChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
-                <option value="">-- សូមជ្រើសរើសសាខា (Select Branch) --</option>
-                <option value="កំពង់ត្រាច">សាខាកំពង់ត្រាច</option>
-                <option value="អង្គរជ័យ">សាខាអង្គរជ័យ</option>
-                <option value="all">ទូទាំងស្ថាប័ន / គ្រប់សាខា (Admin Only)</option>
+              <select id="loginBranchSelect" name="branch" class="form-control" onchange="handleLoginBranchChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 1rem;">
+                <option value="">-- គ្រប់សាខាទាំងអស់ (All Branches) --</option>
               </select>
             </div>
 
-            <!-- 2. Role Selection -->
-            <div class="form-group" style="margin-bottom: 16px;">
-              <label for="loginRoleSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
-                <i class="fa-solid fa-user-tag" style="color: #0284c7;"></i>
-                <span>តួនាទី (Role) <span class="required">*</span></span>
-              </label>
-              <select id="loginRoleSelect" class="form-control" required onchange="handleLoginBranchOrRoleChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
-                <option value="">-- សូមជ្រើសរើសតួនាទី (Select Role) --</option>
-                <option value="មន្ត្រីឥណទាន">មន្ត្រីឥណទាន (Credit Officer) - យឺត ១ ថ្ងៃ</option>
-                <option value="ប្រធានមន្ត្រីឥណទាន">ប្រធានមន្ត្រីឥណទាន (Senior Credit Officer) - យឺត ២ ដល់ ៣ ថ្ងៃ</option>
-                <option value="ប្រធានសាខា">ប្រធានសាខា (Branch Manager) - យឺត ៤ ថ្ងៃឡើង</option>
-                <option value="អ្នកគ្រប់គ្រងទូទៅ">អ្នកគ្រប់គ្រងទូទៅ (General Manager) - មើលបានទាំងអស់ & នាំចូល PAR</option>
-                <option value="Admin">Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) - មើលបានគ្រប់ទិន្នន័យ</option>
-              </select>
-            </div>
-
-            <!-- 3. Staff Name Selection -->
+            <!-- 2. Staff Name Selection -->
             <div class="form-group" style="margin-bottom: 16px;">
               <label for="loginStaffSelect" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
                 <i class="fa-solid fa-user" style="color: #0284c7;"></i>
-                <span>ឈ្មោះបុគ្គលិក (Staff Name) <span class="required">*</span></span>
+                <span>ឈ្មោះបុគ្គលិក (Staff Name) <span class="required" aria-hidden="true">*</span></span>
               </label>
-              <select id="loginStaffSelect" class="form-control" required style="padding: 9px 12px; border-radius: 8px; font-size: 0.95rem;">
+              <select id="loginStaffSelect" name="username" autocomplete="username" class="form-control" required onchange="handleLoginStaffChange()" style="padding: 9px 12px; border-radius: 8px; font-size: 1rem;">
                 <option value="">-- សូមជ្រើសរើសឈ្មោះបុគ្គលិក --</option>
               </select>
+            </div>
+
+            <!-- 3. Passcode Input (Branch Name + Staff Code) -->
+            <div class="form-group" style="margin-bottom: 16px;">
+              <label for="loginPasscodeInput" style="font-weight: 600; font-size: 0.92rem; display: flex; align-items: center; gap: 6px;">
+                <i class="fa-solid fa-key" style="color: #0284c7;"></i>
+                <span>លេខសំងាត់ (Passcode) <span class="required" aria-hidden="true">*</span></span>
+              </label>
+              <div class="passcode-input-wrap">
+                <input
+                  type="password"
+                  id="loginPasscodeInput"
+                  name="password"
+                  class="form-control"
+                  required
+                  autocomplete="current-password"
+                  autocorrect="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  aria-describedby="loginPasscodeHelp loginErrorAlert"
+                  placeholder="បញ្ចូលលេខសំងាត់ (ឈ្មោះសាខា + លេខកូដបុគ្គលិក)"
+                  oninput="clearLoginPasscodeError()"
+                  style="padding: 9px 44px 9px 12px; border-radius: 8px; font-size: 1rem;"
+                >
+                <button
+                  type="button"
+                  id="btnToggleLoginPasscode"
+                  class="btn-passcode-action"
+                  onclick="toggleLoginPasscodeVisibility()"
+                  aria-pressed="false"
+                  aria-label="បង្ហាញលេខសំងាត់"
+                  title="បង្ហាញ / លាក់លេខសំងាត់"
+                >
+                  <i class="fa-solid fa-eye"></i>
+                </button>
+              </div>
+              <small id="loginPasscodeHelp" style="color: #64748b; display: block; margin-top: 5px; font-size: 0.82rem;">
+                លេខសំងាត់ផ្គុំដោយ <strong>ឈ្មោះសាខា + លេខកូដបុគ្គលិក</strong> ក្នុងប្រព័ន្ធ (សូមសាកសួរ Admin ប្រសិនបើមិនដឹងលេខសំងាត់)។
+              </small>
+              <div id="loginErrorAlert" role="alert" aria-live="assertive" style="display: none; margin-top: 8px; padding: 9px 12px; border-radius: 8px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 0.86rem; font-weight: 600;"></div>
             </div>
 
             <!-- 4. Dynamic Scope Explanation Box -->
             <div id="loginScopeNoticeCard" style="background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; font-size: 0.86rem; line-height: 1.5; color: #334155;">
               <div style="font-weight: 700; color: #0284c7; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
                 <i class="fa-solid fa-circle-info"></i>
-                <span>សិទ្ធិ និងលក្ខខណ្ឌបង្ហាញទិន្នន័យ (Role Permission & Scope):</span>
+                <span>សិទ្ធិ និងលក្ខខណ្ឌបង្ហាញទិន្នន័យ (Role Permission &amp; Scope):</span>
               </div>
               <div id="loginScopeNoticeText">
-                សូមជ្រើសរើសសាខា និងតួនាទី ដើម្បីពិនិត្យសិទ្ធិប្រើប្រាស់។
+                សូមជ្រើសរើសឈ្មោះបុគ្គលិក ដើម្បីពិនិត្យតួនាទី និងសិទ្ធិប្រើប្រាស់។
               </div>
             </div>
 

@@ -30,9 +30,11 @@ const LOAN_SYSTEM_COLUMNS = [
 ];
 
 const STAFF_SYSTEM_COLUMNS = [
+  { key: 'staff_code', kh: 'លេខកូដបុគ្គលិក', en: 'Staff Code' },
   { key: 'name', kh: 'ឈ្មោះបុគ្គលិក / មន្ត្រីឥណទាន', en: 'Staff Name' },
   { key: 'position', kh: 'តួនាទី / មុខតំណែង', en: 'Position' },
   { key: 'branch_name', kh: 'ឈ្មោះសាខា', en: 'Branch Name' },
+  { key: 'passcode', kh: 'លេខសំងាត់', en: 'Passcode' },
   { key: 'group_chat_id', kh: 'Group Chat ID / Telegram', en: 'Group Chat ID' }
 ];
 
@@ -246,6 +248,20 @@ function normalizeKey(header, targetSchema = 'loan') {
   // Target Schema: STAFF
   // -----------------------------------------------------------
   if (targetSchema === 'staff') {
+    if (
+      ['staff_code', 'staffcode', 'staff code', 'staff_id', 'staffid', 'staff id', 'emp_code', 'employee_code', 'code', 'id', 'លេខកូដបុគ្គលិក', 'កូដបុគ្គលិក', 'លេខកូដមន្ត្រី', 'អត្តលេខ'].includes(h) ||
+      (h.includes('កូដ') && !h.includes('សំងាត់') && !h.includes('សម្ងាត់'))
+    ) {
+      return 'staff_code';
+    }
+    if (
+      ['passcode', 'password', 'pass', 'pin', 'secret', 'លេខសំងាត់', 'លេខសម្ងាត់', 'លេខកូដសំងាត់', 'លេខកូដសម្ងាត់'].includes(h) ||
+      h.includes('សំងាត់') ||
+      h.includes('សម្ងាត់') ||
+      h.includes('pass')
+    ) {
+      return 'passcode';
+    }
     if (['name', 'staff_name', 'staffname', 'staff name', 'ឈ្មោះបុគ្គលិក', 'ឈ្មោះមន្ត្រីឥណទាន', 'ឈ្មោះមន្ត្រី', 'មន្ត្រីឥណទាន', 'មន្ត្រី'].includes(h) || (h.includes('ឈ្មោះ') && (h.includes('បុគ្គលិក') || h.includes('មន្ត្រី')))) {
       return 'name';
     }
@@ -391,9 +407,11 @@ function parseExcelBuffer(buffer, targetSchema = 'loan') {
   };
 
   const defaultStaffValues = {
+    staff_code: '',
     name: '',
     position: 'Credit Officer',
     branch_name: '',
+    passcode: '',
     group_chat_id: ''
   };
 
@@ -612,32 +630,36 @@ function generateLoanTemplate() {
 
 // -------------------------------------------------------------
 // Generate Excel Template for Staff / Credit Officers
-// Format: Staff Name, Position, Branch name, Group chat ID
+// Format: Staff Code, Staff Name, Position, Branch name, Group chat ID
 // -------------------------------------------------------------
 function generateStaffTemplate() {
   const sampleData = [
     {
+      'Staff Code': '001',
       'Staff Name': 'សុខ សុវណ្ណ',
       'Position': 'Credit Officer',
-      'Branch name': 'សាខាព្រៃវែង',
+      'Branch name': 'កំពង់ត្រាច',
       'Group chat ID': '-1001234567890'
     },
     {
+      'Staff Code': '002',
       'Staff Name': 'ចាន់ ដារ៉ា',
       'Position': 'Senior Credit Officer',
-      'Branch name': 'សាខាកោះធំ',
+      'Branch name': 'កំពង់ត្រាច',
       'Group chat ID': '-1009876543210'
     },
     {
+      'Staff Code': '003',
       'Staff Name': 'ហេង សុភ័ក្រ',
       'Position': 'Branch Manager',
-      'Branch name': 'សាខាពោធិ៍សែនជ័យ',
+      'Branch name': 'អង្គរជ័យ',
       'Group chat ID': '-1001122334455'
     },
     {
+      'Staff Code': '004',
       'Staff Name': 'គឹម ស្រីនាង',
-      'Position': 'Collection Officer',
-      'Branch name': 'សាខាឫស្សីកែវ',
+      'Position': 'General Manager',
+      'Branch name': 'អង្គរជ័យ',
       'Group chat ID': '-1005566778899'
     }
   ];
@@ -646,6 +668,7 @@ function generateStaffTemplate() {
   const ws = XLSX.utils.json_to_sheet(sampleData);
 
   ws['!cols'] = [
+    { wch: 14 }, // Staff Code
     { wch: 25 }, // Staff Name
     { wch: 25 }, // Position
     { wch: 22 }, // Branch name

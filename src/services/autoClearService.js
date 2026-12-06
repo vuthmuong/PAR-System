@@ -1,17 +1,17 @@
-const { getPool, isLiveDB, mockDB } = require('../config/db');
+const { getPool, isLiveDB, getLocalDateString, mockDB } = require('../config/db');
 
 // -------------------------------------------------------------
 // Auto-Clear Process: Resets Remark & is_reported for the next day
 // -------------------------------------------------------------
 async function performAutoClear() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalDateString();
 
   try {
     if (isLiveDB()) {
       const pool = getPool();
       if (!pool) return { success: false, resetCount: 0 };
 
-      // Update loans that were marked as reported on a PREVIOUS day (last_reported_date < CURDATE() or DATE(updated_at) < CURDATE())
+      // Update loans that were marked as reported on a PREVIOUS Cambodia calendar day
       // Exclude loans marked as 'បង់ដាច់' (paid off / settled)
       const [result] = await pool.query(`
         UPDATE loans 
@@ -19,10 +19,10 @@ async function performAutoClear() {
         WHERE is_reported = 1 
           AND (remark IS NULL OR remark != 'បង់ដាច់')
           AND (
-            (last_reported_date IS NOT NULL AND last_reported_date < CURDATE())
-            OR (last_reported_date IS NULL AND DATE(updated_at) < CURDATE())
+            (last_reported_date IS NOT NULL AND last_reported_date < ?)
+            OR (last_reported_date IS NULL AND DATE(CONVERT_TZ(updated_at, '+00:00', '+07:00')) < ?)
           );
-      `);
+      `, [today, today]);
 
       const count = result.affectedRows || 0;
       if (count > 0) {

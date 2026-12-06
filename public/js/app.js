@@ -4,8 +4,57 @@
 // ========================================================
 
 let collectionCache = [];
-let currentUser = null; // { branch: 'កំពង់ត្រាច', role: 'មន្ត្រីឥណទាន', name: 'ឈុន ដាលីន' }
+let currentUser = null; // { id, branch, role, name, position, token }
 let staffDirectoryCache = [];
+let showStaffPasscodes = true;
+let staffPasscodeManuallyEdited = false;
+
+function getAuthHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (currentUser && currentUser.token) {
+    headers['Authorization'] = `Bearer ${currentUser.token}`;
+  }
+  return headers;
+}
+
+function resolveCanonicalRoleClient(position) {
+  const p = String(position || '').toLowerCase().trim();
+  if (p === 'admin' || p.includes('admin') || p.includes('អ្នកគ្រប់គ្រងប្រព័ន្ធ')) {
+    return 'Admin';
+  }
+  if (p.includes('general manager') || p.includes('អ្នកគ្រប់គ្រងទូទៅ') || p === 'gm') {
+    return 'អ្នកគ្រប់គ្រងទូទៅ';
+  }
+  if (
+    p.includes('branch manager') ||
+    p.includes('ប្រធានសាខា') ||
+    p === 'bm' ||
+    (p.includes('manager') && !p.includes('general') && !p.includes('ទូទៅ'))
+  ) {
+    return 'ប្រធានសាខា';
+  }
+  if (p.includes('senior') || p.includes('chief') || p.includes('ប្រធានមន្ត្រី') || p === 'sco') {
+    return 'ប្រធានមន្ត្រីឥណទាន';
+  }
+  return 'មន្ត្រីឥណទាន';
+}
+
+function buildStaffPasscodePreview(branchName, staffCode, position = '') {
+  const cleanCode = String(staffCode || '').trim().replace(/\s+/g, '');
+  if (!cleanCode) return '';
+  const role = resolveCanonicalRoleClient(position);
+  const rawBranch = String(branchName || '').trim().replace(/\s+/g, '');
+  let prefix = rawBranch;
+  if (
+    role === 'Admin' &&
+    (!rawBranch || rawBranch.toLowerCase() === 'all' || rawBranch === 'ទូទាំងស្ថាប័ន' || rawBranch.toLowerCase() === 'admin')
+  ) {
+    prefix = 'Admin';
+  } else if (!rawBranch || rawBranch.toLowerCase() === 'all' || rawBranch === 'ទូទាំងស្ថាប័ន') {
+    prefix = 'PAR';
+  }
+  return `${prefix}${cleanCode}`;
+}
 
 document.addEventListener('DOMContentLoaded', async () => {
   // Set default promised payment date to today (local date)
@@ -14,10 +63,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   const filterDateInput = document.getElementById('filterDate');
   if (filterDateInput) filterDateInput.value = today;
 
-  // 1. Preload staff directory first so cascading dropdowns have staff data ready
+  // Restore saved signed session first so Admin token is sent when preloading staff directory
+  currentUser = getSavedSessionUser();
+
+  // Always check DB connectivity immediately on load so user is warned if TiDB is offline
+  await checkDbStatus();
+
+  // 1. Preload staff directory first so login dropdowns have staff data ready
   await loadStaffList();
 
-  // 2. Initialize or restore user session
+  // 2. Initialize or restore user session UI & prompt verification modal
   initSessionUser();
 
   // 3. Initialize app data and dashboard only if authenticated
@@ -39,7 +94,7 @@ function getSavedSessionUser() {
     const raw = localStorage.getItem('par_user_session');
     if (raw) {
       const u = JSON.parse(raw);
-      if (u && u.branch && u.role && u.name) return u;
+      if (u && u.branch && u.role && u.name && u.token) return u;
     }
   } catch (e) {
     console.error('Failed to parse saved session:', e);
@@ -89,6 +144,8 @@ function initSessionUser() {
 function handleLogout() {
   currentUser = null;
   localStorage.removeItem('par_user_session');
+  // Strip any cached passcodes from client memory immediately on logout
+  staffDirectoryCache = staffDirectoryCache.map(({ staff_code, passcode, ...safe }) => safe);
   updateSessionBadgeUI();
   applyRoleUIPermissions();
   renderUnauthenticatedState();
@@ -113,6 +170,7 @@ function handleDeclineLogin() {
   // Clear session
   currentUser = null;
   localStorage.removeItem('par_user_session');
+  staffDirectoryCache = staffDirectoryCache.map(({ staff_code, passcode, ...safe }) => safe);
   updateSessionBadgeUI();
   applyRoleUIPermissions();
   renderUnauthenticatedState();
@@ -344,17 +402,53 @@ function openLoginModal(force = false) {
   populateLoginBranches();
 
   const branchSelect = document.getElementById('loginBranchSelect');
-  const roleSelect = document.getElementById('loginRoleSelect');
+  const staffSelect = document.getElementById('loginStaffSelect');
+  const passcodeInput = document.getElementById('loginPasscodeInput');
+  const toggleBtn = document.getElementById('btnToggleLoginPasscode');
 
-  if (currentUser) {
-    if (branchSelect) branchSelect.value = currentUser.branch;
-    if (roleSelect) roleSelect.value = currentUser.role;
+  if (branchSelect) {
+    if (currentUser && currentUser.branch) {
+      const hasOpt = Array.from(branchSelect.options).some(o => o.value === currentUser.branch);
+      branchSelect.value = hasOpt ? currentUser.branch : '';
+    } else {
+      branchSelect.value = '';
+    }
   }
 
-  handleLoginBranchOrRoleChange();
+  populateLoginStaffOptions();
+
+  if (currentUser && staffSelect) {
+    const matched = staffDirectoryCache.find(
+      s => (currentUser.id && String(s.id) === String(currentUser.id)) || s.name === currentUser.name
+    );
+    if (matched) {
+      staffSelect.value = String(matched.id);
+    }
+  }
+
+  if (passcodeInput) {
+    passcodeInput.value = '';
+    passcodeInput.type = 'password';
+    passcodeInput.removeAttribute('aria-invalid');
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-pressed', 'false');
+    toggleBtn.setAttribute('aria-label', 'បង្ហាញលេខសំងាត់');
+    toggleBtn.innerHTML = '<i class="fa-solid fa-eye"></i>';
+  }
+  clearLoginPasscodeError();
+  updateLoginScopeNotice();
 
   modal.classList.add('show');
   document.body.classList.add('modal-open');
+
+  setTimeout(() => {
+    if (staffSelect && staffSelect.value && passcodeInput) {
+      passcodeInput.focus();
+    } else if (staffSelect) {
+      staffSelect.focus();
+    }
+  }, 120);
 }
 
 function closeLoginModal() {
@@ -374,233 +468,319 @@ function populateLoginBranches() {
   if (!branchSelect) return;
   const currentVal = branchSelect.value;
 
-  const branches = [...new Set(staffDirectoryCache.map(s => (s.branch_name || '').trim()).filter(Boolean))].sort();
+  const branches = [...new Set(
+    staffDirectoryCache
+      .filter(s => resolveCanonicalRoleClient(s.position) !== 'Admin')
+      .map(s => (s.branch_name || '').trim())
+      .filter(b => b && b !== 'all' && b !== 'ទូទាំងស្ថាប័ន')
+  )].sort();
 
-  branchSelect.innerHTML = '<option value="">-- សូមជ្រើសរើសសាខា (Select Branch) --</option>';
+  branchSelect.innerHTML = '<option value="">-- គ្រប់សាខាទាំងអស់ (All Branches) --</option>';
   branches.forEach(b => {
     const opt = document.createElement('option');
     opt.value = b;
     opt.innerText = `សាខា ${b}`;
     branchSelect.appendChild(opt);
   });
-  if (!branches.includes('កំពង់ត្រាច')) {
-    const opt = document.createElement('option');
-    opt.value = 'កំពង់ត្រាច';
-    opt.innerText = 'សាខា កំពង់ត្រាច';
-    branchSelect.appendChild(opt);
-  }
-  if (!branches.includes('អង្គរជ័យ')) {
-    const opt = document.createElement('option');
-    opt.value = 'អង្គរជ័យ';
-    opt.innerText = 'សាខា អង្គរជ័យ';
-    branchSelect.appendChild(opt);
-  }
-  const allOpt = document.createElement('option');
-  allOpt.value = 'all';
-  allOpt.innerText = 'ទូទាំងស្ថាប័ន / គ្រប់សាខា (Admin Only)';
-  branchSelect.appendChild(allOpt);
+
+  const adminOpt = document.createElement('option');
+  adminOpt.value = 'all';
+  adminOpt.innerText = 'ទូទាំងស្ថាប័ន / អ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)';
+  branchSelect.appendChild(adminOpt);
 
   if (currentVal && Array.from(branchSelect.options).some(o => o.value === currentVal)) {
     branchSelect.value = currentVal;
   }
 }
 
-function staffMatchesRole(staffPos, targetRole) {
-  const p = (staffPos || '').toLowerCase().trim();
-  const r = (targetRole || '').trim();
-
-  if (r === 'មន្ត្រីឥណទាន') {
-    // Credit Officer only (excludes Senior, Chief, Manager, Branch Manager, ប្រធាន)
-    const isCO = p.includes('credit officer') || p.includes('មន្ត្រីឥណទាន') || p === 'co' || p.includes('មន្ត្រី');
-    const isHigher = p.includes('senior') || p.includes('chief') || p.includes('manager') || p.includes('ប្រធាន');
-    return isCO && !isHigher;
-  }
-
-  if (r === 'ប្រធានមន្ត្រីឥណទាន') {
-    // Senior Credit Officer, Chief Credit Officer, ប្រធានមន្ត្រី
-    return p.includes('senior') || p.includes('chief') || p.includes('ប្រធានមន្ត្រី') || p.includes('sco');
-  }
-
-  if (r === 'ប្រធានសាខា') {
-    // Branch Manager, BM, ប្រធានសាខា
-    return p.includes('branch manager') || p.includes('ប្រធានសាខា') || p.includes('bm') || (p.includes('manager') && !p.includes('general') && !p.includes('ទូទៅ'));
-  }
-
-  if (r === 'អ្នកគ្រប់គ្រងទូទៅ') {
-    // General Manager, GM, អ្នកគ្រប់គ្រងទូទៅ
-    return p.includes('general manager') || p.includes('អ្នកគ្រប់គ្រងទូទៅ') || p.includes('gm');
-  }
-
-  return false;
-}
-
-function handleLoginBranchOrRoleChange() {
+function populateLoginStaffOptions() {
   const branchSelect = document.getElementById('loginBranchSelect');
-  const roleSelect = document.getElementById('loginRoleSelect');
   const staffSelect = document.getElementById('loginStaffSelect');
-  const noticeText = document.getElementById('loginScopeNoticeText');
+  if (!staffSelect) return;
 
-  if (!branchSelect || !roleSelect || !staffSelect) return;
-
-  const branch = branchSelect.value.trim();
-  const role = roleSelect.value.trim();
+  const selectedBranch = branchSelect ? branchSelect.value.trim() : '';
+  const prevStaffId = staffSelect.value;
 
   staffSelect.innerHTML = '<option value="">-- សូមជ្រើសរើសឈ្មោះបុគ្គលិក --</option>';
 
-  if (role === 'Admin') {
-    const adminOpt = document.createElement('option');
-    adminOpt.value = 'Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ)';
-    adminOpt.innerText = '👑 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ)';
-    staffSelect.appendChild(adminOpt);
+  const activeStaff = staffDirectoryCache.filter(st => !st.status || st.status === 'active');
 
-    if (staffDirectoryCache.length > 0) {
-      staffDirectoryCache.forEach(st => {
-        const opt = document.createElement('option');
-        opt.value = st.name;
-        opt.innerText = `${st.name} (${st.position || 'Staff'} - ${st.branch_name || 'ទូទៅ'})`;
-        staffSelect.appendChild(opt);
-      });
-    }
-    staffSelect.value = (currentUser && currentUser.role === 'Admin' && currentUser.name) ? currentUser.name : 'Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ)';
-  } else if (branch && role) {
-    // Filter staff in selected branch
-    const matchedStaff = staffDirectoryCache.filter(st => {
-      const stBranch = (st.branch_name || '').trim();
-      return stBranch === branch || stBranch.includes(branch) || branch.includes(stBranch);
+  if (!selectedBranch) {
+    // Group by branch (and Admin group) so user can pick their name directly
+    const groups = new Map();
+    activeStaff.forEach(st => {
+      const role = resolveCanonicalRoleClient(st.position);
+      const groupLabel = (role === 'Admin')
+        ? '👑 អ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)'
+        : (st.branch_name ? `🏛️ សាខា ${st.branch_name}` : '🏛️ ទូទៅ');
+      if (!groups.has(groupLabel)) groups.set(groupLabel, []);
+      groups.get(groupLabel).push(st);
     });
 
-    if (role === 'អ្នកគ្រប់គ្រងទូទៅ') {
-      const gms = matchedStaff.filter(st => staffMatchesRole(st.position, role));
-      gms.forEach(st => {
+    groups.forEach((members, label) => {
+      const optgroup = document.createElement('optgroup');
+      optgroup.label = label;
+      members.forEach(st => {
+        const role = resolveCanonicalRoleClient(st.position);
         const opt = document.createElement('option');
-        opt.value = st.name;
-        opt.innerText = `${st.name} (${st.position || 'អ្នកគ្រប់គ្រងទូទៅ'})`;
+        opt.value = String(st.id);
+        opt.innerText = role === 'Admin'
+          ? `👑 ${st.name} (Admin)`
+          : `${st.name} — ${st.position || role}`;
+        optgroup.appendChild(opt);
+      });
+      staffSelect.appendChild(optgroup);
+    });
+  } else if (selectedBranch === 'all') {
+    const admins = activeStaff.filter(st => resolveCanonicalRoleClient(st.position) === 'Admin');
+    if (admins.length === 0) {
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.disabled = true;
+      emptyOpt.innerText = '⚠️ មិនមានគណនី Admin ក្នុងប្រព័ន្ធទេ';
+      staffSelect.appendChild(emptyOpt);
+    } else {
+      admins.forEach(st => {
+        const opt = document.createElement('option');
+        opt.value = String(st.id);
+        opt.innerText = `👑 ${st.name} (Admin)`;
         staffSelect.appendChild(opt);
       });
-      const gmOpt = document.createElement('option');
-      gmOpt.value = `អ្នកគ្រប់គ្រងទូទៅ (${branch})`;
-      gmOpt.innerText = `🏢 អ្នកគ្រប់គ្រងទូទៅ (${branch})`;
-      staffSelect.appendChild(gmOpt);
-    } else {
-      // STRICT FILTERING: Only show staff with the EXACT role selected
-      const filteredStaff = matchedStaff.filter(st => staffMatchesRole(st.position, role));
-
-      if (filteredStaff.length === 0) {
-        const noStaffOpt = document.createElement('option');
-        noStaffOpt.value = '';
-        noStaffOpt.disabled = true;
-        noStaffOpt.selected = true;
-        noStaffOpt.innerText = `⚠️ មិនមានបុគ្គលិកតួនាទី "${role}" នៅសាខានេះទេ`;
-        staffSelect.appendChild(noStaffOpt);
-      } else {
-        filteredStaff.forEach(st => {
-          const opt = document.createElement('option');
-          opt.value = st.name;
-          opt.innerText = `${st.name} (${st.position || role})`;
-          staffSelect.appendChild(opt);
-        });
-      }
     }
+  } else {
+    const matchedStaff = activeStaff.filter(st => {
+      if (resolveCanonicalRoleClient(st.position) === 'Admin') return false;
+      const stBranch = (st.branch_name || '').trim();
+      return stBranch === selectedBranch || stBranch.includes(selectedBranch) || selectedBranch.includes(stBranch);
+    });
 
-    if (currentUser && currentUser.name && Array.from(staffSelect.options).some(o => o.value === currentUser.name)) {
-      staffSelect.value = currentUser.name;
-    } else if (staffSelect.options.length > 1 && !staffSelect.options[1].disabled) {
-      staffSelect.selectedIndex = 1;
+    if (matchedStaff.length === 0) {
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.disabled = true;
+      emptyOpt.innerText = `⚠️ មិនមានបុគ្គលិកនៅសាខា "${selectedBranch}" ទេ`;
+      staffSelect.appendChild(emptyOpt);
+    } else {
+      matchedStaff.forEach(st => {
+        const role = resolveCanonicalRoleClient(st.position);
+        const opt = document.createElement('option');
+        opt.value = String(st.id);
+        opt.innerText = `${st.name} (${st.position || role})`;
+        staffSelect.appendChild(opt);
+      });
     }
   }
 
-  if (noticeText) {
-    if (!role || !branch) {
-      noticeText.innerHTML = 'សូមជ្រើសរើសសាខា និងតួនាទី ដើម្បីពិនិត្យសិទ្ធិប្រើប្រាស់។';
-    } else if (role === 'មន្ត្រីឥណទាន') {
-      const curStaff = staffSelect.value || 'មន្ត្រីឥណទាន';
-      noticeText.innerHTML = `
-        <div style="color: #0369a1; font-weight: 600;">🔹 មន្ត្រីឥណទាន (Credit Officer) — សាខា "${escapeHtml(branch)}"</div>
-        <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនដែលគ្រប់គ្រងដោយ <strong>"${escapeHtml(curStaff)}"</strong> ផ្ទាល់។</div>
-        <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>= ១ ថ្ងៃ</strong> ប៉ុណ្ណោះ។</div>
-        <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
-      `;
-    } else if (role === 'ប្រធានមន្ត្រីឥណទាន') {
-      noticeText.innerHTML = `
-        <div style="color: #0369a1; font-weight: 600;">🔹 ប្រធានមន្ត្រីឥណទាន (Senior Credit Officer) — សាខា "${escapeHtml(branch)}"</div>
-        <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនក្នុងសាខា ${escapeHtml(branch)} ដែលស្ថិតក្រោមការគ្រប់គ្រង។</div>
-        <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>ចាប់ពី ២ ដល់ ៣ ថ្ងៃ</strong>។</div>
-        <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
-      `;
-    } else if (role === 'ប្រធានសាខា') {
-      noticeText.innerHTML = `
-        <div style="color: #0369a1; font-weight: 600;">🔹 ប្រធានសាខា (Branch Manager) — សាខា "${escapeHtml(branch)}"</div>
-        <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនទូទាំងសាខា ${escapeHtml(branch)} ទាំងមូល។</div>
-        <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>ចាប់ពី ៤ ថ្ងៃឡើងទៅ</strong>។</div>
-        <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
-      `;
-    } else if (role === 'អ្នកគ្រប់គ្រងទូទៅ') {
-      noticeText.innerHTML = `
-        <div style="color: #0369a1; font-weight: 600;">🔹 អ្នកគ្រប់គ្រងទូទៅ (General Manager) — សាខា "${escapeHtml(branch)}"</div>
-        <div style="margin-top: 4px;">• មើលបានទិន្នន័យអតិថិជន <strong>ទាំងអស់</strong> ក្នុងសាខា ${escapeHtml(branch)} (មិនកំណត់ថ្ងៃយឺត)។</div>
-        <div>• សិទ្ធិនាំចូល (Import): អាចនាំចូលតែ <strong>PAR Data (Excel)</strong> ប៉ុណ្ណោះ (មិនអាចនាំចូល Staff)។</div>
-      `;
-    } else if (role === 'Admin') {
-      noticeText.innerHTML = `
-        <div style="color: #0369a1; font-weight: 600;">🔹 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) — ទូទាំងស្ថាប័ន</div>
-        <div style="margin-top: 4px;">• មើលបានគ្រប់ទិន្នន័យទាំងអស់ក្នុងប្រព័ន្ធ (គ្រប់សាខា និងគ្រប់កម្រិតថ្ងៃយឺត)។</div>
-        <div>• មានសិទ្ធិពេញលេញលើគ្រប់មុខងារ នាំចូល និងគ្រប់គ្រងទិន្នន័យ។</div>
-      `;
-    }
+  if (prevStaffId && Array.from(staffSelect.options).some(o => o.value === prevStaffId && !o.disabled)) {
+    staffSelect.value = prevStaffId;
   }
 }
 
-function handleLoginSubmit(event) {
-  event.preventDefault();
+function handleLoginBranchChange() {
+  populateLoginStaffOptions();
+  clearLoginPasscodeError();
+  updateLoginScopeNotice();
+}
+
+function handleLoginStaffChange() {
   const branchSelect = document.getElementById('loginBranchSelect');
-  const roleSelect = document.getElementById('loginRoleSelect');
   const staffSelect = document.getElementById('loginStaffSelect');
+  const selectedId = staffSelect ? staffSelect.value : '';
+  const st = staffDirectoryCache.find(s => String(s.id) === String(selectedId));
 
-  const branch = branchSelect.value.trim();
-  const role = roleSelect.value.trim();
-  const name = staffSelect.value.trim();
+  if (st && branchSelect) {
+    const role = resolveCanonicalRoleClient(st.position);
+    const targetBranch = (role === 'Admin' || !st.branch_name || st.branch_name === 'ទូទាំងស្ថាប័ន') ? 'all' : st.branch_name.trim();
+    if (Array.from(branchSelect.options).some(o => o.value === targetBranch)) {
+      branchSelect.value = targetBranch;
+    }
+  }
 
-  if (!branch) {
-    showToast('សូមជ្រើសរើសសាខា!', 'error');
-    branchSelect.focus();
+  clearLoginPasscodeError();
+  updateLoginScopeNotice();
+}
+
+function updateLoginScopeNotice() {
+  const staffSelect = document.getElementById('loginStaffSelect');
+  const noticeText = document.getElementById('loginScopeNoticeText');
+  if (!noticeText) return;
+
+  const selectedId = staffSelect ? staffSelect.value : '';
+  const st = staffDirectoryCache.find(s => String(s.id) === String(selectedId));
+
+  if (!st) {
+    noticeText.innerHTML = 'សូមជ្រើសរើសឈ្មោះបុគ្គលិក ដើម្បីពិនិត្យតួនាទី និងសិទ្ធិប្រើប្រាស់។';
     return;
   }
-  if (!role) {
-    showToast('សូមជ្រើសរើសតួនាទី!', 'error');
-    roleSelect.focus();
+
+  const role = resolveCanonicalRoleClient(st.position);
+  const branch = (role === 'Admin' || !st.branch_name || st.branch_name === 'ទូទាំងស្ថាប័ន') ? 'ទូទាំងស្ថាប័ន' : st.branch_name.trim();
+
+  if (role === 'មន្ត្រីឥណទាន') {
+    noticeText.innerHTML = `
+      <div style="color: #0369a1; font-weight: 600;">🔹 មន្ត្រីឥណទាន (Credit Officer) — សាខា "${escapeHtml(branch)}"</div>
+      <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនដែលគ្រប់គ្រងដោយ <strong>"${escapeHtml(st.name)}"</strong> ផ្ទាល់។</div>
+      <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>= ១ ថ្ងៃ</strong> ប៉ុណ្ណោះ។</div>
+      <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
+    `;
+  } else if (role === 'ប្រធានមន្ត្រីឥណទាន') {
+    noticeText.innerHTML = `
+      <div style="color: #0369a1; font-weight: 600;">🔹 ប្រធានមន្ត្រីឥណទាន (Senior Credit Officer) — សាខា "${escapeHtml(branch)}"</div>
+      <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនក្នុងសាខា ${escapeHtml(branch)} ដែលស្ថិតក្រោមការគ្រប់គ្រង។</div>
+      <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>ចាប់ពី ២ ដល់ ៣ ថ្ងៃ</strong>។</div>
+      <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
+    `;
+  } else if (role === 'ប្រធានសាខា') {
+    noticeText.innerHTML = `
+      <div style="color: #0369a1; font-weight: 600;">🔹 ប្រធានសាខា (Branch Manager) — សាខា "${escapeHtml(branch)}"</div>
+      <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនទូទាំងសាខា ${escapeHtml(branch)} ទាំងមូល។</div>
+      <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>ចាប់ពី ៤ ថ្ងៃឡើងទៅ</strong>។</div>
+      <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
+    `;
+  } else if (role === 'អ្នកគ្រប់គ្រងទូទៅ') {
+    noticeText.innerHTML = `
+      <div style="color: #0369a1; font-weight: 600;">🔹 អ្នកគ្រប់គ្រងទូទៅ (General Manager) — សាខា "${escapeHtml(branch)}"</div>
+      <div style="margin-top: 4px;">• មើលបានទិន្នន័យអតិថិជន <strong>ទាំងអស់</strong> ក្នុងសាខា ${escapeHtml(branch)} (មិនកំណត់ថ្ងៃយឺត)។</div>
+      <div>• សិទ្ធិនាំចូល (Import): អាចនាំចូលតែ <strong>PAR Data (Excel)</strong> ប៉ុណ្ណោះ (មិនអាចនាំចូល Staff)។</div>
+    `;
+  } else if (role === 'Admin') {
+    noticeText.innerHTML = `
+      <div style="color: #0369a1; font-weight: 600;">🔹 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) — ទូទាំងស្ថាប័ន</div>
+      <div style="margin-top: 4px;">• មើលបានគ្រប់ទិន្នន័យទាំងអស់ក្នុងប្រព័ន្ធ (គ្រប់សាខា និងគ្រប់កម្រិតថ្ងៃយឺត)។</div>
+      <div>• មានសិទ្ធិពេញលេញក្នុងការគ្រប់គ្រងបញ្ជីបុគ្គលិក និងមើលលេខសំងាត់បុគ្គលិកទាំងអស់។</div>
+    `;
+  }
+}
+
+function toggleLoginPasscodeVisibility() {
+  const input = document.getElementById('loginPasscodeInput');
+  const btn = document.getElementById('btnToggleLoginPasscode');
+  if (!input || !btn) return;
+  const isHidden = input.type === 'password';
+  input.type = isHidden ? 'text' : 'password';
+  btn.setAttribute('aria-pressed', isHidden ? 'true' : 'false');
+  btn.setAttribute('aria-label', isHidden ? 'លាក់លេខសំងាត់' : 'បង្ហាញលេខសំងាត់');
+  btn.innerHTML = isHidden ? '<i class="fa-solid fa-eye-slash"></i>' : '<i class="fa-solid fa-eye"></i>';
+}
+
+function showLoginPasscodeError(message) {
+  const errEl = document.getElementById('loginErrorAlert');
+  const passcodeInput = document.getElementById('loginPasscodeInput');
+  if (errEl) {
+    errEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> ${escapeHtml(message)}`;
+    errEl.style.display = 'block';
+  }
+  if (passcodeInput) {
+    passcodeInput.setAttribute('aria-invalid', 'true');
+  }
+}
+
+function clearLoginPasscodeError() {
+  const errEl = document.getElementById('loginErrorAlert');
+  const passcodeInput = document.getElementById('loginPasscodeInput');
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+  if (passcodeInput) {
+    passcodeInput.removeAttribute('aria-invalid');
+  }
+}
+
+async function handleLoginSubmit(event) {
+  event.preventDefault();
+  const staffSelect = document.getElementById('loginStaffSelect');
+  const passcodeInput = document.getElementById('loginPasscodeInput');
+  const submitBtn = document.getElementById('btnLoginSubmit');
+
+  const staffId = staffSelect ? staffSelect.value.trim() : '';
+  const passcode = passcodeInput ? passcodeInput.value.trim() : '';
+
+  if (!staffId || (staffSelect && staffSelect.options[staffSelect.selectedIndex]?.disabled)) {
+    showLoginPasscodeError('សូមជ្រើសរើសឈ្មោះបុគ្គលិកជាមុនសិន!');
+    if (staffSelect) staffSelect.focus();
     return;
   }
-  if (!name || staffSelect.selectedIndex === 0 || staffSelect.options[staffSelect.selectedIndex]?.disabled) {
-    showToast(`មិនមានបុគ្គលិកត្រូវនឹងតួនាទី "${role}" នៅសាខានេះទេ សូមជ្រើសរើសសាខា ឬតួនាទីផ្សេង!`, 'error');
-    staffSelect.focus();
+
+  if (!passcode) {
+    showLoginPasscodeError('សូមបញ្ចូលលេខសំងាត់ (ឈ្មោះសាខា + លេខកូដបុគ្គលិក)!') ;
+    if (passcodeInput) passcodeInput.focus();
     return;
   }
 
-  currentUser = { branch, role, name };
-  saveSessionUser(currentUser);
-  updateSessionBadgeUI();
-  applyRoleUIPermissions();
-
-  // Hide full-screen System Closed Overlay
-  const overlay = document.getElementById('systemClosedOverlay');
-  if (overlay) {
-    overlay.style.display = 'none';
+  const st = staffDirectoryCache.find(s => String(s.id) === String(staffId));
+  const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> កំពុងផ្ទៀងផ្ទាត់...';
   }
 
-  const modal = document.getElementById('loginModal');
-  if (modal) {
-    modal.classList.remove('show');
-    document.body.classList.remove('modal-open');
-  }
+  try {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        staffId,
+        name: st ? st.name : '',
+        passcode
+      })
+    });
+    const result = await res.json();
 
-  showToast(`សូមស្វាគមន៍ ${name} (${role}) ចូលមកកាន់ប្រព័ន្ធ!`, 'success');
+    if (!res.ok || !result.success || !result.user || !result.token) {
+      const errMsg = result.message || 'លេខសំងាត់មិនត្រឹមត្រូវទេ!';
+      showLoginPasscodeError(errMsg);
+      showToast(errMsg, 'error');
+      if (passcodeInput) {
+        passcodeInput.focus();
+        passcodeInput.select();
+      }
+      return;
+    }
 
-  loadVillages();
-  loadDashboardAnalytics();
-  checkDbStatus();
-  fetchCollectionData();
-  if (document.getElementById('tabReport') && document.getElementById('tabReport').classList.contains('active')) {
-    fetchReportData();
+    currentUser = {
+      ...result.user,
+      token: result.token
+    };
+    saveSessionUser(currentUser);
+    updateSessionBadgeUI();
+    applyRoleUIPermissions();
+
+    // Hide full-screen System Closed Overlay
+    const overlay = document.getElementById('systemClosedOverlay');
+    if (overlay) {
+      overlay.style.display = 'none';
+    }
+
+    const modal = document.getElementById('loginModal');
+    if (modal) {
+      modal.classList.remove('show');
+      document.body.classList.remove('modal-open');
+    }
+
+    if (passcodeInput) passcodeInput.value = '';
+    clearLoginPasscodeError();
+
+    showToast(`សូមស្វាគមន៍ ${currentUser.name} (${currentUser.role}) ចូលមកកាន់ប្រព័ន្ធ!`, 'success');
+
+    // Refresh staff list with Admin token if Admin logged in (reveals staff_code & passcode)
+    await loadStaffList();
+    loadVillages();
+    loadDashboardAnalytics();
+    checkDbStatus();
+    fetchCollectionData();
+    if (document.getElementById('tabReport') && document.getElementById('tabReport').classList.contains('active')) {
+      fetchReportData();
+    }
+  } catch (err) {
+    console.error('Login verification failed:', err);
+    showLoginPasscodeError('កំហុសប្រព័ន្ធ៖ មិនអាចភ្ជាប់ទៅម៉ាស៊ីនមេដើម្បីផ្ទៀងផ្ទាត់បានទេ');
+    showToast('កំហុសប្រព័ន្ធក្នុងការផ្ទៀងផ្ទាត់ចូលប្រើ', 'error');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = originalBtnHtml;
+    }
   }
 }
 
@@ -627,14 +807,28 @@ async function checkDbStatus() {
 
     if (data.success) {
       const sidebarDb = document.getElementById('sidebarDbText');
+      const banner = document.getElementById('dbDisconnectedBanner');
+      const bannerMsg = document.getElementById('dbDisconnectedBannerMsg');
+
       if (data.isLiveDB) {
         badge.className = 'status-badge status-online';
         text.innerHTML = '<i class="fa-solid fa-database"></i> TiDB: ភ្ជាប់រួចរាល់ (Online)';
         if (sidebarDb) sidebarDb.innerText = 'TiDB Cloud: Online';
+        if (banner) banner.style.display = 'none';
+      } else if (data.dbConfigured) {
+        badge.className = 'status-badge status-offline';
+        text.innerHTML = '<i class="fa-solid fa-plug-circle-xmark"></i> TiDB: ដាច់ការភ្ជាប់ (Offline)';
+        if (sidebarDb) sidebarDb.innerText = 'TiDB Cloud: Offline';
+        if (banner) banner.style.display = 'block';
+        if (bannerMsg) {
+          const detail = data.lastError ? ` (${data.lastError})` : '';
+          bannerMsg.innerText = `⚠️ មិនអាចភ្ជាប់ទៅ TiDB Cloud Database បានទេ${detail} — ការបញ្ចូលទិន្នន័យត្រូវបានផ្អាកបណ្ដោះអាសន្ន ដើម្បីការពារការបាត់បង់ទិន្នន័យ! សូមពិនិត្យអ៊ីនធឺណិត រួចចុច «ភ្ជាប់ TiDB ឡើងវិញ»។`;
+        }
       } else {
         badge.className = 'status-badge status-demo';
         text.innerHTML = '<i class="fa-solid fa-flask"></i> របៀបសាកល្បង (Demo)';
         if (sidebarDb) sidebarDb.innerText = 'TiDB: Demo Mode';
+        if (banner) banner.style.display = 'none';
       }
 
       // Update summary cards
@@ -646,9 +840,60 @@ async function checkDbStatus() {
       }
     }
   } catch (err) {
-    badge.className = 'status-badge status-demo';
+    badge.className = 'status-badge status-offline';
     text.innerText = 'មិនអាចភ្ជាប់ Server';
   }
+}
+
+async function reconnectDatabase() {
+  const btn = document.getElementById('btnReconnectDb');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> កំពុងភ្ជាប់...';
+  }
+  try {
+    const res = await fetch('/api/db/reconnect', { method: 'POST' });
+    const result = await res.json();
+    if (result.success) {
+      showToast(result.message || 'ភ្ជាប់ទៅ TiDB Cloud ឡើងវិញជោគជ័យ!', 'success');
+      await checkDbStatus();
+      await loadStaffList();
+      loadVillages();
+      loadCreditOfficers();
+      loadImportBranchOptions();
+      if (currentUser) {
+        loadDashboardAnalytics();
+        fetchCollectionData();
+        if (document.getElementById('tabReport')?.classList.contains('active')) {
+          fetchReportData();
+        }
+      }
+    } else {
+      showToast(result.message || 'មិនអាចភ្ជាប់ទៅ TiDB បានទេ!', 'error');
+      await checkDbStatus();
+    }
+  } catch (err) {
+    showToast('កំហុសប្រព័ន្ធក្នុងការភ្ជាប់ទៅ TiDB ឡើងវិញ', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  }
+}
+
+function getLocalTodayString() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function showAllReportDates() {
+  const filterDateInput = document.getElementById('filterDate');
+  if (filterDateInput) {
+    filterDateInput.value = '';
+  }
+  fetchReportData();
 }
 
 // -------------------------------------------------------------
@@ -1013,7 +1258,7 @@ function openModal(loanCode, customerName, customerPhone = '', guarantor = '', c
   document.getElementById('modalGuarantor').value = guarantor || 'គ្មាន';
   document.getElementById('modalCO').value = creditOfficer || '';
   document.getElementById('modalMeetingDate').value = meetingDate || '';
-  document.getElementById('modalPaymentDate').value = paymentDate || new Date().toISOString().split('T')[0];
+  document.getElementById('modalPaymentDate').value = paymentDate || getLocalTodayString();
   document.getElementById('modalPromisedAmount').value = (promisedAmount !== '' && promisedAmount !== null && promisedAmount !== undefined && Number(promisedAmount) > 0) ? promisedAmount : '';
   document.getElementById('modalSolution').value = solution || '';
 
@@ -1617,11 +1862,6 @@ function switchTab(event, tabId) {
   } else if (tabId === 'tabCollection') {
     fetchCollectionData();
   } else if (tabId === 'tabReport') {
-    const filterDateInput = document.getElementById('filterDate');
-    if (filterDateInput && !filterDateInput.value) {
-      const now = new Date();
-      filterDateInput.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-    }
     fetchReportData();
   }
 }
@@ -1852,6 +2092,7 @@ async function handleImportStaff(event) {
   try {
     const res = await fetch('/api/import/staff', {
       method: 'POST',
+      headers: getAuthHeaders(),
       body: formData
     });
     const result = await res.json();
@@ -1880,7 +2121,10 @@ async function handleImportStaff(event) {
 async function syncStaffFromLoans() {
   showToast('កំពុងទាញបញ្ជីមន្ត្រីឥណទានពីកម្ចី...', 'info');
   try {
-    const res = await fetch('/api/staff/sync-from-loans', { method: 'POST' });
+    const res = await fetch('/api/staff/sync-from-loans', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     const result = await res.json();
     if (result.success) {
       showToast(result.message || 'បានទាញជោគជ័យ!', 'success');
@@ -1894,18 +2138,83 @@ async function syncStaffFromLoans() {
   }
 }
 
-function openStaffModal(id = null, name = '', position = '', branch = '', chatId = '', phone = '') {
-  document.getElementById('staffModalId').value = id || '';
-  document.getElementById('staffModalName').value = name || '';
-  document.getElementById('staffModalPosition').value = position || '';
-  document.getElementById('staffModalBranch').value = branch || '';
-  document.getElementById('staffModalPhone').value = phone || '';
-  document.getElementById('staffModalChatId').value = chatId || '';
+function markStaffPasscodeManual() {
+  const passEl = document.getElementById('staffModalPasscode');
+  staffPasscodeManuallyEdited = !!(passEl && passEl.value.trim() !== '');
+}
+
+function handleStaffPasscodePreview() {
+  if (staffPasscodeManuallyEdited) return;
+  const code = document.getElementById('staffModalCode')?.value || '';
+  const branch = document.getElementById('staffModalBranch')?.value || '';
+  const pos = document.getElementById('staffModalPosition')?.value || '';
+  const passEl = document.getElementById('staffModalPasscode');
+  if (passEl) {
+    passEl.value = buildStaffPasscodePreview(branch, code, pos);
+  }
+}
+
+function resetStaffPasscodeAuto() {
+  staffPasscodeManuallyEdited = false;
+  handleStaffPasscodePreview();
+  const passEl = document.getElementById('staffModalPasscode');
+  if (passEl && !passEl.value) {
+    showToast('សូមបញ្ចូលឈ្មោះសាខា និងលេខកូដបុគ្គលិក (ឬទុកទំនេរដើម្បីឱ្យប្រព័ន្ធបង្កើតស្វ័យប្រវត្តិពេលរក្សាទុក)', 'info');
+  }
+}
+
+function toggleStaffPasscodeVisibility() {
+  showStaffPasscodes = !showStaffPasscodes;
+  const btn = document.getElementById('btnToggleAllPasscodes');
+  if (btn) {
+    btn.setAttribute('aria-pressed', showStaffPasscodes ? 'true' : 'false');
+    btn.innerHTML = showStaffPasscodes
+      ? '<i class="fa-solid fa-eye-slash"></i> <span>លាក់លេខសំងាត់</span>'
+      : '<i class="fa-solid fa-eye"></i> <span>បង្ហាញលេខសំងាត់</span>';
+  }
+  renderStaffDirectoryTable();
+}
+
+async function copyStaffPasscode(staffId) {
+  const st = staffDirectoryCache.find(s => String(s.id) === String(staffId));
+  if (!st || !st.passcode) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(st.passcode);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = st.passcode;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast(`បានចម្លងលេខសំងាត់របស់ "${st.name}" (${st.passcode})!`, 'success');
+  } catch (err) {
+    showToast(`លេខសំងាត់៖ ${st.passcode}`, 'info');
+  }
+}
+
+function openStaffModal(id = null) {
+  const st = id ? staffDirectoryCache.find(s => String(s.id) === String(id)) : null;
+
+  document.getElementById('staffModalId').value = st ? st.id : '';
+  document.getElementById('staffModalCode').value = st ? (st.staff_code || '') : '';
+  document.getElementById('staffModalName').value = st ? (st.name || '') : '';
+  document.getElementById('staffModalPosition').value = st ? (st.position || '') : '';
+  document.getElementById('staffModalBranch').value = st ? (st.branch_name || '') : '';
+  document.getElementById('staffModalPasscode').value = st ? (st.passcode || '') : '';
+  document.getElementById('staffModalPhone').value = st ? (st.phone || '') : '';
+  document.getElementById('staffModalChatId').value = st ? (st.group_chat_id || '') : '';
+
+  // Auto-sync passcode with branch + code unless it differs from the default formula
+  const expectedAuto = st ? buildStaffPasscodePreview(st.branch_name, st.staff_code, st.position) : '';
+  staffPasscodeManuallyEdited = !!(st && st.passcode && expectedAuto && st.passcode !== expectedAuto);
 
   const titleEl = document.getElementById('staffModalTitle');
   const btnText = document.getElementById('staffModalSubmitBtnText');
 
-  if (id) {
+  if (st) {
     if (titleEl) titleEl.innerText = 'កែប្រែព័ត៌មានមន្ត្រីឥណទាន (Edit Credit Officer)';
     if (btnText) btnText.innerText = 'កែប្រែទិន្នន័យ (Update)';
   } else {
@@ -1934,6 +2243,7 @@ function closeStaffModal() {
   if (form) form.reset();
   const idInput = document.getElementById('staffModalId');
   if (idInput) idInput.value = '';
+  staffPasscodeManuallyEdited = false;
 }
 
 window.addEventListener('click', (e) => {
@@ -1946,9 +2256,11 @@ window.addEventListener('click', (e) => {
 async function handleSaveStaff(e) {
   e.preventDefault();
   const id = document.getElementById('staffModalId').value.trim();
+  const staffCode = document.getElementById('staffModalCode').value.trim();
   const name = document.getElementById('staffModalName').value.trim();
   const position = document.getElementById('staffModalPosition').value.trim();
   const branchName = document.getElementById('staffModalBranch').value.trim();
+  const passcode = document.getElementById('staffModalPasscode').value.trim();
   const phone = document.getElementById('staffModalPhone').value.trim();
   const groupChatId = document.getElementById('staffModalChatId').value.trim();
 
@@ -1965,12 +2277,14 @@ async function handleSaveStaff(e) {
   try {
     const res = await fetch('/api/staff', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         id: id || undefined,
+        staffCode: staffCode || undefined,
         name,
         position,
         branchName,
+        passcode: passcode || undefined,
         phone,
         groupChatId
       })
@@ -1993,66 +2307,98 @@ async function handleSaveStaff(e) {
   }
 }
 
-async function loadStaffList() {
+function renderStaffDirectoryTable() {
   const container = document.getElementById('staffTableBody');
   const badge = document.getElementById('staffCountBadge');
+  const staffList = staffDirectoryCache || [];
+  if (badge) badge.innerText = `${staffList.length} នាក់`;
 
-  try {
-    const res = await fetch('/api/staff');
-    const result = await res.json();
-    if (!result.success || !result.data) return;
+  if (!container) return;
 
-    staffDirectoryCache = result.data || [];
-    const staffList = staffDirectoryCache;
-    if (badge) badge.innerText = `${staffList.length} នាក់`;
+  if (staffList.length === 0) {
+    container.innerHTML = `
+      <tr>
+        <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
+          <i class="fa-solid fa-users-slash" style="font-size: 2rem; margin-bottom: 10px; opacity: 0.4;"></i>
+          <div style="font-size: 0.95rem; margin-bottom: 12px;">មិនទាន់មានទិន្នន័យបុគ្គលិកនៅឡើយទេ</div>
+          <button type="button" class="btn btn-primary btn-sm" onclick="openStaffModal()">
+            <i class="fa-solid fa-user-plus"></i> ចុចទីនេះដើម្បីបន្ថែមមន្ត្រីឥណទាន
+          </button>
+        </td>
+      </tr>
+    `;
+    return;
+  }
 
-    if (!container) return;
+  const isAdmin = !!(currentUser && currentUser.role === 'Admin');
 
-    if (staffList.length === 0) {
-      container.innerHTML = `
-        <tr>
-          <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 32px 16px;">
-            <i class="fa-solid fa-users-slash" style="font-size: 2rem; margin-bottom: 10px; opacity: 0.4;"></i>
-            <div style="font-size: 0.95rem; margin-bottom: 12px;">មិនទាន់មានទិន្នន័យបុគ្គលិកនៅឡើយទេ</div>
-            <button type="button" class="btn btn-primary btn-sm" onclick="openStaffModal()">
-              <i class="fa-solid fa-user-plus"></i> ចុចទីនេះដើម្បីបន្ថែមមន្ត្រីឥណទាន
-            </button>
-          </td>
-        </tr>
-      `;
-      return;
-    }
+  container.innerHTML = staffList.map((st, idx) => {
+    const isRowAdmin = resolveCanonicalRoleClient(st.position) === 'Admin';
+    const posBadgeClass = isRowAdmin ? 'badge badge-danger' : 'badge badge-info';
+    const codeHtml = (isAdmin && st.staff_code)
+      ? `<span class="staff-code-pill">${escapeHtml(st.staff_code)}</span>`
+      : '<span style="color: var(--text-muted);">-</span>';
+    const passHtml = (isAdmin && st.passcode)
+      ? `
+        <div class="passcode-cell">
+          <code class="staff-passcode-pill">${showStaffPasscodes ? escapeHtml(st.passcode) : '••••••••'}</code>
+          <button type="button" class="btn-copy-passcode" onclick="copyStaffPasscode(${st.id})" title="ចម្លងលេខសំងាត់">
+            <i class="fa-regular fa-copy"></i>
+          </button>
+        </div>
+      `
+      : '<span style="color: var(--text-muted); font-size: 0.82rem;">🔒 Admin Only</span>';
 
-    container.innerHTML = staffList.map((st, idx) => `
+    return `
       <tr>
         <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
+        <td>${codeHtml}</td>
         <td style="font-weight: 600; color: var(--primary-dark);">
-          ${escapeHtml(st.name)}
+          ${isRowAdmin ? '👑 ' : ''}${escapeHtml(st.name)}
           ${st.phone ? `<span style="display: block; font-size: 0.8rem; font-weight: normal; color: var(--text-muted);"><i class="fa-solid fa-phone" style="font-size: 0.75rem;"></i> ${escapeHtml(st.phone)}</span>` : ''}
         </td>
-        <td><span class="badge badge-info">${escapeHtml(st.position || 'Credit Officer')}</span></td>
+        <td><span class="${posBadgeClass}">${escapeHtml(st.position || 'Credit Officer')}</span></td>
         <td>${escapeHtml(st.branch_name || '-')}</td>
+        <td>${passHtml}</td>
         <td><code>${escapeHtml(st.group_chat_id || '-')}</code></td>
         <td style="text-align: center; white-space: nowrap;">
-          <button type="button" class="btn btn-secondary btn-sm" style="padding: 4px 8px; margin-right: 4px;" onclick="openStaffModal(${st.id}, '${escapeHtml(st.name)}', '${escapeHtml(st.position || '')}', '${escapeHtml(st.branch_name || '')}', '${escapeHtml(st.group_chat_id || '')}', '${escapeHtml(st.phone || '')}')" title="កែប្រែព័ត៌មាន">
+          <button type="button" class="btn btn-secondary btn-sm" style="padding: 4px 8px; margin-right: 4px;" onclick="openStaffModal(${st.id})" title="កែប្រែព័ត៌មាន">
             <i class="fa-solid fa-pen-to-square"></i>
           </button>
-          <button type="button" class="btn btn-danger btn-sm" style="padding: 4px 8px;" onclick="deleteStaffMember(${st.id}, '${escapeHtml(st.name)}')" title="លុបបុគ្គលិក">
+          <button type="button" class="btn btn-danger btn-sm" style="padding: 4px 8px;" onclick="deleteStaffMember(${st.id})" title="លុបបុគ្គលិក">
             <i class="fa-solid fa-trash-can"></i>
           </button>
         </td>
       </tr>
-    `).join('');
+    `;
+  }).join('');
+}
+
+async function loadStaffList() {
+  try {
+    const res = await fetch('/api/staff', {
+      headers: getAuthHeaders()
+    });
+    const result = await res.json();
+    if (!result.success || !result.data) return;
+
+    staffDirectoryCache = result.data || [];
+    renderStaffDirectoryTable();
     loadImportBranchOptions();
   } catch (err) {
     console.error('Failed to load staff list:', err);
   }
 }
 
-async function deleteStaffMember(id, name) {
+async function deleteStaffMember(id) {
+  const st = staffDirectoryCache.find(s => String(s.id) === String(id));
+  const name = st ? st.name : `#${id}`;
   if (!confirm(`តើអ្នកពិតជាចង់លុបបុគ្គលិក "${name}" មែនទេ?`)) return;
   try {
-    const res = await fetch(`/api/staff/${id}`, { method: 'DELETE' });
+    const res = await fetch(`/api/staff/${id}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
     const result = await res.json();
     if (result.success) {
       showToast(`បានលុប "${name}" ជោគជ័យ!`, 'success');
