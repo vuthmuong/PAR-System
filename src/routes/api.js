@@ -1703,7 +1703,7 @@ async function fetchTelegramParRecords({ filterDate, filterCO, filterBranch }) {
       SELECT 
         p.id,
         p.loan_code,
-        p.customer_name,
+        COALESCE(NULLIF(TRIM(p.customer_name), ''), NULLIF(TRIM(l.customer_name), ''), '') AS customer_name,
         COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS payoff_amount,
         COALESCE(l.currency, 'KHR') AS currency,
         DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS payment_date,
@@ -1747,6 +1747,7 @@ async function fetchTelegramParRecords({ filterDate, filterCO, filterBranch }) {
         const co = coMap.get(r.credit_officer) || {};
         return {
           ...r,
+          customer_name: r.customer_name || loan.customer_name || '',
           village: r.village || loan.village || '',
           currency: r.currency || loan.currency || 'KHR',
           payoff_amount: loan.outstanding_principal || loan.principal_amount || loan.payoff_amount || 0,
@@ -1819,7 +1820,7 @@ router.get('/telegram/preview', async (req, res) => {
       paymentDate: r.payment_date || '-',
       customerClassification: r.customer_classification || '-',
       solution: r.solution || '-',
-      customerName: r.customer_name || '',
+      customerName: (r.customer_name || '').trim() || '-',
       currency: r.currency || 'KHR'
     });
 

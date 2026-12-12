@@ -213,6 +213,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
       const village = (r.village || '').trim() || '-';
       const co = (r.credit_officer || '').trim() || '-';
       const loanCode = (r.loan_code || '').trim() || '-';
+      const customerName = (r.customer_name || '').trim() || '-';
 
       return `
         <tr>
@@ -220,6 +221,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
           <td class="col-co">${escapeHtml(co)}</td>
           <td class="col-village">${escapeHtml(village)}</td>
           <td class="col-code"><span class="code-chip">${escapeHtml(loanCode)}</span></td>
+          <td class="col-customer">${escapeHtml(customerName)}</td>
           <td class="col-amount">${escapeHtml(promisedText)}</td>
           <td class="col-date">
             <div class="date-val">${escapeHtml(r.payment_date || '-')}</div>
@@ -401,26 +403,32 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     }
 
     .col-no {
-      width: 6%;
+      width: 5%;
       text-align: center;
       font-weight: 700;
       color: #334155;
     }
 
     .col-co {
-      width: 12%;
+      width: 10%;
       font-weight: 700;
       color: #0f172a;
     }
 
     .col-village {
-      width: 12%;
+      width: 10%;
       color: #1e293b;
     }
 
     .col-code {
-      width: 10%;
+      width: 9%;
       text-align: center;
+    }
+
+    .col-customer {
+      width: 12%;
+      font-weight: 700;
+      color: #0f172a;
     }
 
     .code-chip {
@@ -435,7 +443,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     }
 
     .col-amount {
-      width: 11%;
+      width: 10%;
       text-align: right;
       font-weight: 700;
       color: #047857;
@@ -443,7 +451,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     }
 
     .col-date {
-      width: 12%;
+      width: 11%;
       text-align: center;
     }
 
@@ -485,7 +493,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     }
 
     .col-class {
-      width: 13%;
+      width: 12%;
       text-align: center;
     }
 
@@ -501,7 +509,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     }
 
     .col-solution {
-      width: 24%;
+      width: 21%;
       color: #1e293b;
       white-space: pre-wrap;
     }
@@ -579,14 +587,15 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
   <table>
     <thead>
       <tr>
-        <th style="width: 6%; white-space: nowrap;">លេខរៀង</th>
-        <th style="width: 12%;">មន្ត្រីឥណទាន</th>
-        <th style="width: 12%;">ភូមិ</th>
-        <th style="width: 10%;">លេខកូដកម្ចី</th>
-        <th style="width: 11%;">ប្រាក់សន្យាបង់</th>
-        <th style="width: 12%;">កាលបរិច្ឆេទសន្យា</th>
-        <th style="width: 13%;">ចំណាត់ថ្នាក់អតិថិជន</th>
-        <th style="width: 24%;">ដំណោះស្រាយ</th>
+        <th style="width: 5%; white-space: nowrap;">លេខរៀង</th>
+        <th style="width: 10%;">មន្ត្រីឥណទាន</th>
+        <th style="width: 10%;">ភូមិ</th>
+        <th style="width: 9%;">លេខកូដកម្ចី</th>
+        <th style="width: 12%;">ឈ្មោះអតិថិជន</th>
+        <th style="width: 10%;">ប្រាក់សន្យាបង់</th>
+        <th style="width: 11%;">កាលបរិច្ឆេទសន្យា</th>
+        <th style="width: 12%;">ចំណាត់ថ្នាក់អតិថិជន</th>
+        <th style="width: 21%;">ដំណោះស្រាយ</th>
       </tr>
     </thead>
     <tbody>
@@ -594,7 +603,7 @@ function buildParReportHtml({ records, checkDate, today, filterBranch, filterCO 
     </tbody>
     <tfoot>
       <tr>
-        <td colspan="4" class="total-label">សរុបរួម (${records.length} ករណី)</td>
+        <td colspan="5" class="total-label">សរុបរួម (${records.length} ករណី)</td>
         <td class="total-amount">${escapeHtml(totalPromisedText)}</td>
         <td colspan="3"></td>
       </tr>

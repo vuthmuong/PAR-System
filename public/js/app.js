@@ -1795,6 +1795,7 @@ async function generateTelegramPreview() {
                 <td style="padding:6px; border:1px solid #cbd5e1; font-weight:600;">${escapeHtmlText(r.creditOfficer)}</td>
                 <td style="padding:6px; border:1px solid #cbd5e1;">${escapeHtmlText(r.village)}</td>
                 <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; color:#0369a1; font-weight:600; white-space:nowrap;">${escapeHtmlText(r.loanCode)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; font-weight:600; color:#0f172a;">${escapeHtmlText(r.customerName || '-')}</td>
                 <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; color:#047857; font-weight:600; white-space:nowrap;">${escapeHtmlText(r.promisedAmountFormatted)}</td>
                 <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; white-space:nowrap;">${escapeHtmlText(r.paymentDate)}</td>
                 <td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${escapeHtmlText(r.customerClassification)}</td>
@@ -1825,6 +1826,7 @@ async function generateTelegramPreview() {
                       <th style="padding:6px 5px; border:1px solid #334e68;">មន្ត្រីឥណទាន</th>
                       <th style="padding:6px 5px; border:1px solid #334e68;">ភូមិ</th>
                       <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">លេខកូដកម្ចី</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68;">ឈ្មោះអតិថិជន</th>
                       <th style="padding:6px 5px; border:1px solid #334e68; text-align:right;">ប្រាក់សន្យាបង់</th>
                       <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">កាលបរិច្ឆេទសន្យា</th>
                       <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">ចំណាត់ថ្នាក់អតិថិជន</th>
