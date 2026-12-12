@@ -695,6 +695,10 @@ th.sticky-col {
   gap: 12px;
 }
 
+#telegramModal .telegram-hidden-config {
+  display: none !important;
+}
+
 /* Toast Notification */
 .toast {
   position: fixed;
@@ -1197,6 +1201,30 @@ body.sidebar-open {
 @media screen and (min-width: 769px) {
   .col-hide-mobile {
     display: table-cell !important;
+  }
+
+  #telegramModal .modal-content {
+    max-height: calc(100vh - 40px);
+    display: flex;
+    flex-direction: column;
+  }
+
+  #telegramModal .modal-content form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+  }
+
+  #telegramModal .modal-body {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+    padding: 18px 20px;
+  }
+
+  #telegramModal .modal-footer {
+    flex-shrink: 0;
   }
 }
 

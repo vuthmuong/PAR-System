@@ -1690,6 +1690,9 @@ async function openTelegramModal() {
           branchSelect.value = previousValue;
         } else if (branches.length === 1) {
           branchSelect.selectedIndex = 1;
+        } else if (branches.length > 1) {
+          const firstWithChatId = branches.find(b => b.groupChatId);
+          branchSelect.value = firstWithChatId ? firstWithChatId.branchName : branches[0].branchName;
         }
       }
 
