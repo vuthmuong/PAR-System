@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 let cachedFontCss = null;
+let cachedChromiumPathPromise = null;
 
 function escapeHtml(value) {
   if (value === null || value === undefined) return '';
@@ -114,12 +115,29 @@ async function launchBrowser() {
 
   // Fallback for Linux serverless/cloud environments (e.g. Render)
   if (process.platform === 'linux') {
-    const chromium = require('@sparticuz/chromium');
-    const executablePath = await chromium.executablePath();
+    const chromiumMod = await import('@sparticuz/chromium');
+    const chromium = chromiumMod.default || chromiumMod;
+    if ('setGraphicsMode' in chromium) {
+      chromium.setGraphicsMode = false;
+    }
+
+    if (!cachedChromiumPathPromise) {
+      cachedChromiumPathPromise = chromium.executablePath().catch((err) => {
+        cachedChromiumPathPromise = null;
+        throw err;
+      });
+    }
+    const executablePath = await cachedChromiumPathPromise;
+
+    const launchArgs =
+      typeof puppeteer.defaultArgs === 'function'
+        ? await puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' })
+        : [...chromium.args, '--disable-dev-shm-usage', '--font-render-hinting=none'];
+
     return puppeteer.launch({
       executablePath,
-      headless: chromium.headless,
-      args: [...chromium.args, '--font-render-hinting=none']
+      headless: 'shell',
+      args: launchArgs
     });
   }
 
