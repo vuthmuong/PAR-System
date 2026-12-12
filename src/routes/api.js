@@ -14,6 +14,11 @@ const {
 const { parseExcelBuffer, generateLoanTemplate, generateStaffTemplate, normalizeKhmer } = require('../services/excelService');
 const {
   resolveCanonicalRole,
+  isGlobalBranchValue,
+  resolveUserBranch,
+  getScopedBranch,
+  isBranchScopedAdmin,
+  isGlobalAdmin,
   buildStaffPasscode,
   generateNextStaffCode,
   verifyPasscodeMatch,
@@ -21,17 +26,142 @@ const {
   extractAuthUser,
   sanitizeStaffRow
 } = require('../services/staffAuthService');
+const {
+  generateParReportPdf,
+  generateParReportPdfsByCO,
+  groupRecordsByCreditOfficer,
+  buildPdfFilename,
+  formatCurrencyAmount,
+  formatTotalSummary
+} = require('../services/pdfReportService');
 
-function requireAdminAuth(req, res) {
-  const authUser = extractAuthUser(req);
+/**
+ * Extract signed token and re-verify role & branch against current staff record
+ * so branch-scoped Admin rules apply immediately even for pre-existing tokens.
+ */
+async function resolveVerifiedAuthUser(req) {
+  if (req._verifiedAuthUserResolved) {
+    return req._verifiedAuthUser;
+  }
+  req._verifiedAuthUserResolved = true;
+
+  const tokenUser = extractAuthUser(req);
+  if (!tokenUser) {
+    req._verifiedAuthUser = null;
+    return null;
+  }
+
+  let staff = null;
+  if (isLiveDB()) {
+    try {
+      const pool = getPool();
+      if (tokenUser.id) {
+        const [rows] = await pool.query(
+          'SELECT id, name, position, branch_name, status FROM credit_officers WHERE id = ? LIMIT 1',
+          [tokenUser.id]
+        );
+        staff = rows[0] || null;
+      }
+      if (!staff && tokenUser.name) {
+        const [rows] = await pool.query(
+          'SELECT id, name, position, branch_name, status FROM credit_officers WHERE name = ? LIMIT 1',
+          [String(tokenUser.name).trim()]
+        );
+        staff = rows[0] || null;
+      }
+    } catch (e) {
+      // Fallback to token payload if lookup temporarily fails
+      const fallbackRole = resolveCanonicalRole(tokenUser.role || tokenUser.position);
+      req._verifiedAuthUser = {
+        ...tokenUser,
+        role: fallbackRole,
+        branch: resolveUserBranch(tokenUser.branch)
+      };
+      return req._verifiedAuthUser;
+    }
+  } else if (!isProductionDBConfigured()) {
+    if (tokenUser.id) {
+      staff = mockDB.creditOfficers.find(c => String(c.id) === String(tokenUser.id)) || null;
+    }
+    if (!staff && tokenUser.name) {
+      staff = mockDB.creditOfficers.find(c => c.name === String(tokenUser.name).trim()) || null;
+    }
+  } else {
+    const fallbackRole = resolveCanonicalRole(tokenUser.role || tokenUser.position);
+    req._verifiedAuthUser = {
+      ...tokenUser,
+      role: fallbackRole,
+      branch: resolveUserBranch(tokenUser.branch)
+    };
+    return req._verifiedAuthUser;
+  }
+
+  if (!staff || (staff.status && String(staff.status).toLowerCase() === 'inactive')) {
+    req._verifiedAuthUser = null;
+    return null;
+  }
+
+  const role = resolveCanonicalRole(staff.position);
+  const branch = resolveUserBranch(staff.branch_name);
+
+  req._verifiedAuthUser = {
+    id: staff.id,
+    name: staff.name,
+    position: staff.position || role,
+    branch,
+    role
+  };
+  return req._verifiedAuthUser;
+}
+
+async function requireAdminAuth(req, res) {
+  const authUser = await resolveVerifiedAuthUser(req);
   if (!authUser || authUser.role !== 'Admin') {
     res.status(403).json({
       success: false,
-      message: 'សិទ្ធិមិនគ្រប់គ្រាន់៖ មានតែ Admin ប៉ុណ្ណោះដែលអាចគ្រប់គ្រងបញ្ជីបុគ្គលិក និងលេខសំងាត់បាន!'
+      message: 'សិទ្ធិមិនគ្រប់គ្រាន់៖ មានតែ Admin ប៉ុណ្ណោះដែលអាចអនុវត្តមុខងារនេះបាន!'
     });
     return null;
   }
   return authUser;
+}
+
+/**
+ * Resolve effective role & branch scope for read endpoints.
+ * Any user assigned to a specific branch (including a Branch Admin) is strictly locked to that branch.
+ */
+async function resolveEffectiveScope(req, { queryBranchKey = 'branch' } = {}) {
+  const authUser = await resolveVerifiedAuthUser(req);
+  const role = authUser
+    ? authUser.role
+    : String(req.query.userRole || '').trim();
+
+  const scopedBranch = authUser
+    ? getScopedBranch(authUser)
+    : (!isGlobalBranchValue(req.query.userBranch) ? String(req.query.userBranch).trim() : null);
+
+  const isGlobalAdminUser = authUser
+    ? isGlobalAdmin(authUser)
+    : (role === 'Admin' && scopedBranch === null);
+
+  let effectiveBranch = null;
+  if (scopedBranch) {
+    effectiveBranch = scopedBranch;
+  } else if (isGlobalAdminUser) {
+    const requested = req.query[queryBranchKey] || req.query.branch || null;
+    effectiveBranch = !isGlobalBranchValue(requested) ? String(requested).trim() : null;
+  } else {
+    const requested = req.query[queryBranchKey] || req.query.branch || null;
+    effectiveBranch = !isGlobalBranchValue(requested) ? String(requested).trim() : null;
+  }
+
+  return {
+    authUser,
+    role,
+    scopedBranch,
+    effectiveBranch,
+    isGlobalAdminUser
+  };
 }
 
 // -------------------------------------------------------------
@@ -161,10 +291,7 @@ router.post('/auth/verify', async (req, res) => {
     }
 
     const role = resolveCanonicalRole(staff.position);
-    const rawBranch = String(staff.branch_name || '').trim();
-    const resolvedBranch = (role === 'Admin' || !rawBranch || rawBranch === 'ទូទាំងស្ថាប័ន' || rawBranch.toLowerCase() === 'all')
-      ? 'all'
-      : rawBranch;
+    const resolvedBranch = resolveUserBranch(staff.branch_name);
 
     const userPayload = {
       id: staff.id,
@@ -194,12 +321,13 @@ router.post('/auth/verify', async (req, res) => {
 // -------------------------------------------------------------
 // GET /api/auth/session - Validate Current Signed Session Token
 // -------------------------------------------------------------
-router.get('/auth/session', (req, res) => {
-  const user = extractAuthUser(req);
+router.get('/auth/session', async (req, res) => {
+  const user = await resolveVerifiedAuthUser(req);
   if (!user) {
     return res.status(401).json({ success: false, message: 'Session មិនត្រឹមត្រូវ ឬផុតកំណត់' });
   }
-  return res.json({ success: true, user });
+  const token = signSessionToken(user);
+  return res.json({ success: true, user, token });
 });
 
 // -------------------------------------------------------------
@@ -208,11 +336,8 @@ router.get('/auth/session', (req, res) => {
 router.get('/status', async (req, res) => {
   const live = isLiveDB();
   try {
-    const { userBranch, userRole, branch } = req.query;
-    const role = (userRole || '').trim();
-    const effectiveBranch = (role === 'Admin')
-      ? (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null)
-      : (userBranch && userBranch !== 'all' && userBranch !== 'ទូទាំងស្ថាប័ន' ? userBranch.trim() : (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null));
+    const { authUser, effectiveBranch, isGlobalAdminUser } = await resolveEffectiveScope(req);
+    const canViewSummary = Boolean(effectiveBranch || (authUser && isGlobalAdminUser));
 
     let summary = {
       totalLoans: 0,
@@ -222,9 +347,9 @@ router.get('/status', async (req, res) => {
       openCases: 0
     };
 
-    if (live) {
+    if (live && canViewSummary) {
       const pool = getPool();
-      const whereClause = effectiveBranch ? 'WHERE branch_name = ?' : '';
+      const whereClause = effectiveBranch ? 'WHERE TRIM(branch_name) = ?' : '';
       const params = effectiveBranch ? [effectiveBranch] : [];
 
       const [[counts]] = await pool.query(`
@@ -237,7 +362,7 @@ router.get('/status', async (req, res) => {
         ${whereClause}
       `, params);
 
-      const parWhere = effectiveBranch ? "WHERE status = 'Open' AND branch_name = ?" : "WHERE status = 'Open'";
+      const parWhere = effectiveBranch ? "WHERE status = 'Open' AND TRIM(branch_name) = ?" : "WHERE status = 'Open'";
       const [[parCounts]] = await pool.query(`
         SELECT COUNT(*) AS openCases FROM par_records ${parWhere}
       `, params);
@@ -250,7 +375,7 @@ router.get('/status', async (req, res) => {
         totalOutstandingPrincipal: parseFloat(counts.totalOutstandingPrincipal || 0),
         openCases: parCounts.openCases || 0
       };
-    } else if (!isProductionDBConfigured()) {
+    } else if (!isProductionDBConfigured() && canViewSummary) {
       let loansList = mockDB.loans;
       let parList = mockDB.parRecords;
       if (effectiveBranch) {
@@ -288,45 +413,90 @@ router.get('/status', async (req, res) => {
 // GET /api/system/network-info - Mobile Phone URL & QR Code
 // -------------------------------------------------------------
 router.get('/system/network-info', (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const os = require('os');
+  const fs = require('fs');
+  const path = require('path');
+
   const interfaces = os.networkInterfaces();
   let wifiOrLanIp = null;
+  let tailscaleIp = null;
   let otherIp = null;
 
   for (const name of Object.keys(interfaces)) {
+    const isTailscaleIface = name.toLowerCase().includes('tailscale');
     for (const iface of interfaces[name]) {
       if (iface.family === 'IPv4' && !iface.internal && !iface.address.startsWith('169.254')) {
-        if (iface.address.startsWith('192.168.') || iface.address.startsWith('10.')) {
-          wifiOrLanIp = iface.address;
-        } else {
+        if (isTailscaleIface || iface.address.startsWith('100.')) {
+          if (!tailscaleIp) tailscaleIp = iface.address;
+        } else if (iface.address.startsWith('192.168.') || iface.address.startsWith('10.')) {
+          if (!wifiOrLanIp) wifiOrLanIp = iface.address;
+        } else if (!otherIp) {
           otherIp = iface.address;
         }
       }
     }
   }
+
   const localIp = wifiOrLanIp || otherIp || '127.0.0.1';
   const port = process.env.PORT || 3001;
-  const fs = require('fs');
-  const path = require('path');
+  const localWifiUrl = `http://${localIp}:${port}`;
+  const tailscaleUrl = tailscaleIp ? `http://${tailscaleIp}:${port}` : null;
+
+  const isPidAlive = (pid) => {
+    if (!pid || typeof pid !== 'number') return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (e) {
+      return e && e.code === 'EPERM';
+    }
+  };
+
   const urlFile = path.resolve(__dirname, '../../public_url.txt');
+  const stateFile = path.resolve(__dirname, '../../tunnel_state.json');
   let publicTunnelUrl = null;
+  let tunnelStatus = 'offline';
+
   try {
-    if (fs.existsSync(urlFile)) {
-      publicTunnelUrl = fs.readFileSync(urlFile, 'utf8').trim();
+    if (fs.existsSync(stateFile)) {
+      const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const pidAlive = isPidAlive(state.pid);
+      const ageMs = state.updatedAt ? (Date.now() - new Date(state.updatedAt).getTime()) : Infinity;
+
+      if (state.status === 'active' && state.url && pidAlive) {
+        publicTunnelUrl = state.url;
+        tunnelStatus = 'active';
+      } else if ((state.status === 'starting' || state.status === 'reconnecting') && (pidAlive || ageMs < 30000)) {
+        tunnelStatus = 'starting';
+      } else {
+        tunnelStatus = 'offline';
+      }
+    } else if (fs.existsSync(urlFile)) {
+      // Legacy fallback if started before tunnel_state.json existed
+      const saved = fs.readFileSync(urlFile, 'utf8').trim();
+      if (saved) {
+        publicTunnelUrl = saved;
+        tunnelStatus = 'active';
+      }
     }
   } catch (e) {}
 
   const host = req.headers['x-forwarded-host'] || req.headers.host || '';
   const protocol = req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http');
-  const isCloudHost = host && !host.includes('localhost') && !host.includes('127.0.0.1') && !host.startsWith('192.168.') && !host.startsWith('10.');
+  const isCloudHost = host && !host.includes('localhost') && !host.includes('127.0.0.1') && !host.startsWith('192.168.') && !host.startsWith('10.') && !host.startsWith('100.');
   const cloudUrl = process.env.RENDER_EXTERNAL_URL || (isCloudHost ? `${protocol}://${host}` : null);
 
-  const mobileUrl = cloudUrl || publicTunnelUrl || `http://${localIp}:${port}`;
+  const mobileUrl = cloudUrl || publicTunnelUrl || localWifiUrl;
   res.json({
     success: true,
     localIp,
     port,
+    localWifiUrl,
+    tailscaleUrl,
     publicTunnelUrl,
+    tunnelStatus: cloudUrl ? 'cloud' : tunnelStatus,
+    isPublicTunnel: Boolean(cloudUrl || publicTunnelUrl),
     mobileUrl,
     qrCodeUrl: `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(mobileUrl)}`
   });
@@ -337,16 +507,33 @@ router.get('/system/network-info', (req, res) => {
 // -------------------------------------------------------------
 router.get('/dashboard/analytics', async (req, res) => {
   try {
-    const { userBranch, userRole, branch } = req.query;
-    const role = (userRole || '').trim();
-    const effectiveBranch = (role === 'Admin')
-      ? (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null)
-      : (userBranch && userBranch !== 'all' && userBranch !== 'ទូទាំងស្ថាប័ន' ? userBranch.trim() : (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null));
+    const { authUser, effectiveBranch, isGlobalAdminUser } = await resolveEffectiveScope(req);
+    if (!effectiveBranch && !(authUser && isGlobalAdminUser)) {
+      return res.json({
+        success: true,
+        effectiveBranch: null,
+        kpi: {
+          totalLoans: 0,
+          pendingLoans: 0,
+          resolvedToday: 0,
+          openCases: 0,
+          closedCases: 0,
+          totalPrincipal: 0,
+          totalOutstandingPrincipal: 0,
+          totalPayoff: 0,
+          totalAmountDue: 0
+        },
+        productTypes: [],
+        agingBuckets: [],
+        topVillages: [],
+        topOverdueLoans: []
+      });
+    }
 
     if (isLiveDB()) {
       const pool = getPool();
-      const branchWhere = effectiveBranch ? 'WHERE branch_name = ?' : '';
-      const branchAnd = effectiveBranch ? 'AND branch_name = ?' : '';
+      const branchWhere = effectiveBranch ? 'WHERE TRIM(branch_name) = ?' : '';
+      const branchAnd = effectiveBranch ? 'AND TRIM(branch_name) = ?' : '';
       const bParams = effectiveBranch ? [effectiveBranch] : [];
       
       // 1. Executive KPIs (Filtered to verified branch if specified)
@@ -505,34 +692,65 @@ router.get('/dashboard/analytics', async (req, res) => {
 // -------------------------------------------------------------
 router.get('/villages', async (req, res) => {
   try {
-    const { branch, userBranch, userRole } = req.query;
-    const role = (userRole || '').trim();
-    const effectiveBranch = (role === 'Admin')
-      ? (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null)
-      : (userBranch && userBranch !== 'all' && userBranch !== 'ទូទាំងស្ថាប័ន' ? userBranch.trim() : (branch && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null));
+    const { role, effectiveBranch } = await resolveEffectiveScope(req);
 
     if (isLiveDB()) {
       const pool = getPool();
-      let sql = `
-        SELECT DISTINCT village 
-        FROM loans 
-        WHERE is_reported = 0 AND village IS NOT NULL AND TRIM(village) != ''
-      `;
+      const isBranchManager = (role === 'ប្រធានសាខា' || role === 'Branch Manager');
+      let sql = '';
       const params = [];
-      if (effectiveBranch) {
-        sql += ` AND branch_name = ?`;
-        params.push(effectiveBranch);
+
+      if (isBranchManager) {
+        sql = `
+          SELECT DISTINCT l.village 
+          FROM loans l
+          WHERE (l.remark IS NULL OR l.remark != 'បង់ដាច់')
+            AND NOT EXISTS (
+              SELECT 1 FROM par_records p
+              WHERE p.loan_code = l.loan_code AND p.status = 'Open'
+            )
+            AND l.village IS NOT NULL AND TRIM(l.village) != ''
+        `;
+        if (effectiveBranch) {
+          sql += ` AND (
+            TRIM(l.branch_name) = ?
+            OR (
+              (l.branch_name IS NULL OR TRIM(l.branch_name) = '')
+              AND l.credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?)
+            )
+          )`;
+          params.push(effectiveBranch, effectiveBranch);
+        } else {
+          sql += ` AND 1 = 0`;
+        }
+        sql += ` ORDER BY l.village ASC`;
+      } else {
+        sql = `
+          SELECT DISTINCT village 
+          FROM loans 
+          WHERE is_reported = 0 AND village IS NOT NULL AND TRIM(village) != ''
+        `;
+        if (effectiveBranch) {
+          sql += ` AND TRIM(branch_name) = ?`;
+          params.push(effectiveBranch);
+        }
+        sql += ` ORDER BY village ASC`;
       }
-      sql += ` ORDER BY village ASC`;
 
       const [rows] = await pool.query(sql, params);
       return res.json({ success: true, data: rows.map(r => r.village) });
     }
 
     // Mock Fallback
-    let filteredLoans = mockDB.loans.filter(l => l.is_reported === 0 && l.village);
+    const isBranchManager = (role === 'ប្រធានសាខា' || role === 'Branch Manager');
+    const openLoanCodes = new Set(mockDB.parRecords.filter(r => r.status === 'Open').map(r => r.loan_code));
+    let filteredLoans = isBranchManager
+      ? mockDB.loans.filter(l => l.remark !== 'បង់ដាច់' && !openLoanCodes.has(l.loan_code) && l.village)
+      : mockDB.loans.filter(l => l.is_reported === 0 && l.village);
     if (effectiveBranch) {
-      filteredLoans = filteredLoans.filter(l => l.branch_name === effectiveBranch);
+      filteredLoans = filteredLoans.filter(l => (l.branch_name || '').trim() === effectiveBranch);
+    } else if (isBranchManager) {
+      filteredLoans = [];
     }
     const villages = [...new Set(filteredLoans.map(l => l.village.trim()))].sort();
     return res.json({ success: true, data: villages });
@@ -547,20 +765,28 @@ router.get('/villages', async (req, res) => {
 // -------------------------------------------------------------
 router.get('/credit-officers', async (req, res) => {
   try {
+    const { effectiveBranch } = await resolveEffectiveScope(req);
+
     if (isLiveDB()) {
       const pool = getPool();
-      const [rows] = await pool.query(`
+      let sql = `
         SELECT name, phone 
         FROM credit_officers 
-        WHERE status = 'active' 
-        ORDER BY name ASC
-      `);
+        WHERE status = 'active'
+      `;
+      const params = [];
+      if (effectiveBranch) {
+        sql += ` AND TRIM(branch_name) = ?`;
+        params.push(effectiveBranch);
+      }
+      sql += ` ORDER BY name ASC`;
+      const [rows] = await pool.query(sql, params);
       return res.json({ success: true, data: rows.map(r => r.name) });
     }
 
     // Mock Fallback
     const officers = mockDB.creditOfficers
-      .filter(co => co.status === 'active')
+      .filter(co => co.status === 'active' && (!effectiveBranch || (co.branch_name || '').trim() === effectiveBranch))
       .map(co => co.name)
       .sort();
     return res.json({ success: true, data: officers });
@@ -576,115 +802,143 @@ const { performAutoClear } = require('../services/autoClearService');
 // -------------------------------------------------------------
 router.get('/loans', async (req, res) => {
   try {
-    const { village, productType, userRole, userName, userBranch, branch, creditOfficer } = req.query;
+    const { village, productType, userName, creditOfficer } = req.query;
 
     // Run auto-clear check in background to ensure previous days' reported loans are refreshed
     await performAutoClear();
 
-    // Determine Role & Branch Scope
-    const role = (userRole || '').trim();
-    const effectiveBranch = (userBranch && userBranch.trim() !== '' && userBranch !== 'all' && userBranch !== 'ទូទាំងស្ថាប័ន')
-      ? userBranch.trim()
-      : (branch && branch.trim() !== '' && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន' ? branch.trim() : null);
+    // Determine Role & Branch Scope (Branch-scoped Admin is locked to their own branch)
+    const { authUser, role, effectiveBranch } = await resolveEffectiveScope(req);
+    const effectiveUserName = (authUser && authUser.name) ? authUser.name : (userName ? String(userName).trim() : '');
+
+    const isBranchManager = (role === 'ប្រធានសាខា' || role === 'Branch Manager');
 
     if (isLiveDB()) {
       const pool = getPool();
       let sql = `
         SELECT 
-          id,
-          COALESCE(no, id) AS fileNo,
-          loan_code AS loanCode,
-          village,
-          branch_name AS branchName,
-          customer_code AS customerCode,
-          customer_name AS customerName,
-          guarantor,
-          product_type AS productType,
-          loan_cycle AS loanCycle,
-          COALESCE(currency, 'KHR') AS currency,
-          COALESCE(outstanding_principal, principal_amount, 0.00) AS principal,
-          days_late AS daysLate,
-          COALESCE(DATE_FORMAT(due_date, '%Y-%m-%d'), DATE_FORMAT(maturity_date, '%Y-%m-%d')) AS dueDate,
-          COALESCE(times_late, overdue_period, '') AS timesLate,
-          COALESCE(payoff_amount, 0.00) AS payoffAmount,
-          COALESCE(amount_due, 0.00) AS amountDue,
-          customer_phone AS customerPhone,
-          remark,
-          credit_officer AS creditOfficer,
-          DATE_FORMAT(disbursement_date, '%Y-%m-%d') AS disbursementDate,
-          DATE_FORMAT(maturity_date, '%Y-%m-%d') AS maturityDate,
-          principal_due AS principalDue,
-          interest_due AS interestDue,
-          operation_fee_due AS operationFeeDue,
-          penalty_amount AS penaltyAmount,
-          overdue_period AS overduePeriod,
-          DATE_FORMAT(last_payment_date, '%Y-%m-%d') AS lastPaymentDate,
-          outstanding_principal AS outstandingPrincipal
-        FROM loans 
-        WHERE is_reported = 0
+          l.id,
+          COALESCE(l.no, l.id) AS fileNo,
+          l.loan_code AS loanCode,
+          l.village,
+          l.branch_name AS branchName,
+          l.customer_code AS customerCode,
+          l.customer_name AS customerName,
+          l.guarantor,
+          l.product_type AS productType,
+          l.loan_cycle AS loanCycle,
+          COALESCE(l.currency, 'KHR') AS currency,
+          COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS principal,
+          l.days_late AS daysLate,
+          COALESCE(DATE_FORMAT(l.due_date, '%Y-%m-%d'), DATE_FORMAT(l.maturity_date, '%Y-%m-%d')) AS dueDate,
+          COALESCE(l.times_late, l.overdue_period, '') AS timesLate,
+          COALESCE(l.payoff_amount, 0.00) AS payoffAmount,
+          COALESCE(l.amount_due, 0.00) AS amountDue,
+          l.customer_phone AS customerPhone,
+          l.remark,
+          l.credit_officer AS creditOfficer,
+          DATE_FORMAT(l.disbursement_date, '%Y-%m-%d') AS disbursementDate,
+          DATE_FORMAT(l.maturity_date, '%Y-%m-%d') AS maturityDate,
+          l.principal_due AS principalDue,
+          l.interest_due AS interestDue,
+          l.operation_fee_due AS operationFeeDue,
+          l.penalty_amount AS penaltyAmount,
+          l.overdue_period AS overduePeriod,
+          DATE_FORMAT(l.last_payment_date, '%Y-%m-%d') AS lastPaymentDate,
+          l.outstanding_principal AS outstandingPrincipal
+        FROM loans l
       `;
       const params = [];
+
+      if (isBranchManager) {
+        // Branch Manager: Show ALL overdue loans in their branch that have NOT been reported yet
+        // OR whose previous PAR report was Closed (i.e., no active Open PAR report, and not settled as paid off)
+        sql += `
+          WHERE (l.remark IS NULL OR l.remark != 'បង់ដាច់')
+            AND NOT EXISTS (
+              SELECT 1
+              FROM par_records p
+              WHERE p.loan_code = l.loan_code
+                AND p.status = 'Open'
+            )
+        `;
+      } else {
+        sql += ` WHERE l.is_reported = 0`;
+      }
 
       // Role-Based Filtering
       if (role === 'មន្ត្រីឥណទាន' || role === 'Credit Officer') {
         if (effectiveBranch) {
-          sql += ` AND branch_name = ?`;
+          sql += ` AND TRIM(l.branch_name) = ?`;
           params.push(effectiveBranch);
         }
-        if (userName && userName.trim() !== '') {
-          sql += ` AND credit_officer = ?`;
-          params.push(userName.trim());
+        if (effectiveUserName) {
+          sql += ` AND l.credit_officer = ?`;
+          params.push(effectiveUserName);
         }
-        sql += ` AND days_late = 1`;
+        sql += ` AND l.days_late = 1`;
       } else if (role === 'ប្រធានមន្ត្រីឥណទាន' || role === 'Senior Credit Officer' || role === 'Chief Credit Officer') {
         if (effectiveBranch) {
-          sql += ` AND branch_name = ?`;
+          sql += ` AND TRIM(l.branch_name) = ?`;
           params.push(effectiveBranch);
         }
-        sql += ` AND days_late >= 2 AND days_late <= 3`;
-      } else if (role === 'ប្រធានសាខា' || role === 'Branch Manager') {
+        sql += ` AND l.days_late >= 2 AND l.days_late <= 3`;
+      } else if (isBranchManager) {
         if (effectiveBranch) {
-          sql += ` AND branch_name = ?`;
-          params.push(effectiveBranch);
+          sql += ` AND (
+            TRIM(l.branch_name) = ?
+            OR (
+              (l.branch_name IS NULL OR TRIM(l.branch_name) = '')
+              AND l.credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?)
+            )
+          )`;
+          params.push(effectiveBranch, effectiveBranch);
+        } else {
+          sql += ` AND 1 = 0`;
         }
-        sql += ` AND days_late >= 4`;
       } else if (role === 'អ្នកគ្រប់គ្រងទូទៅ' || role === 'General Manager') {
         if (effectiveBranch) {
-          sql += ` AND branch_name = ?`;
+          sql += ` AND TRIM(l.branch_name) = ?`;
           params.push(effectiveBranch);
         }
       } else if (role === 'Admin') {
-        if (branch && branch.trim() !== '' && branch !== 'all' && branch !== 'ទូទាំងស្ថាប័ន') {
-          sql += ` AND branch_name = ?`;
-          params.push(branch.trim());
+        if (effectiveBranch) {
+          sql += ` AND (
+            TRIM(l.branch_name) = ?
+            OR (
+              (l.branch_name IS NULL OR TRIM(l.branch_name) = '')
+              AND l.credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?)
+            )
+          )`;
+          params.push(effectiveBranch, effectiveBranch);
         }
       } else {
         if (effectiveBranch) {
-          sql += ` AND branch_name = ?`;
+          sql += ` AND TRIM(l.branch_name) = ?`;
           params.push(effectiveBranch);
         }
         if (creditOfficer && creditOfficer.trim() !== '') {
-          sql += ` AND credit_officer = ?`;
+          sql += ` AND l.credit_officer = ?`;
           params.push(creditOfficer.trim());
         }
       }
 
       if (village && village.trim() !== '') {
-        sql += ` AND village = ?`;
+        sql += ` AND l.village = ?`;
         params.push(village.trim());
       }
 
       if (productType && productType.trim() !== '') {
         const pTrim = productType.trim();
         if (pTrim.includes('សប')) {
-          sql += ` AND (product_type LIKE '%សប្តាហ៍%' OR product_type LIKE '%សប្ដាហ៍%')`;
+          sql += ` AND (l.product_type LIKE '%សប្តាហ៍%' OR l.product_type LIKE '%សប្ដាហ៍%')`;
         } else {
-          sql += ` AND product_type LIKE ?`;
+          sql += ` AND l.product_type LIKE ?`;
           params.push(`%${pTrim}%`);
         }
       }
 
-      sql += ` ORDER BY days_late ASC, no ASC, id ASC`;
+      sql += ` ORDER BY l.days_late ASC, l.no ASC, l.id ASC`;
 
       const [rows] = await pool.query(sql, params);
       const mapped = rows.map((r, index) => ({
@@ -695,26 +949,50 @@ router.get('/loans', async (req, res) => {
     }
 
     // Mock Fallback
-    let filtered = mockDB.loans.filter(l => l.is_reported === 0);
+    const openParLoanCodes = new Set(
+      mockDB.parRecords.filter(r => r.status === 'Open').map(r => r.loan_code)
+    );
+    let filtered = isBranchManager
+      ? mockDB.loans.filter(l => l.remark !== 'បង់ដាច់' && !openParLoanCodes.has(l.loan_code))
+      : mockDB.loans.filter(l => l.is_reported === 0);
 
     if (role === 'មន្ត្រីឥណទាន' || role === 'Credit Officer') {
-      if (effectiveBranch) filtered = filtered.filter(l => l.branch_name === effectiveBranch);
-      if (userName && userName.trim() !== '') filtered = filtered.filter(l => l.credit_officer === userName.trim());
+      if (effectiveBranch) filtered = filtered.filter(l => (l.branch_name || '').trim() === effectiveBranch);
+      if (effectiveUserName) filtered = filtered.filter(l => l.credit_officer === effectiveUserName);
       filtered = filtered.filter(l => Number(l.days_late) === 1);
     } else if (role === 'ប្រធានមន្ត្រីឥណទាន' || role === 'Senior Credit Officer' || role === 'Chief Credit Officer') {
-      if (effectiveBranch) filtered = filtered.filter(l => l.branch_name === effectiveBranch);
+      if (effectiveBranch) filtered = filtered.filter(l => (l.branch_name || '').trim() === effectiveBranch);
       filtered = filtered.filter(l => Number(l.days_late) >= 2 && Number(l.days_late) <= 3);
-    } else if (role === 'ប្រធានសាខា' || role === 'Branch Manager') {
-      if (effectiveBranch) filtered = filtered.filter(l => l.branch_name === effectiveBranch);
-      filtered = filtered.filter(l => Number(l.days_late) >= 4);
+    } else if (isBranchManager) {
+      if (effectiveBranch) {
+        const branchCoNames = new Set(
+          mockDB.creditOfficers
+            .filter(co => (co.branch_name || '').trim() === effectiveBranch)
+            .map(co => co.name)
+        );
+        filtered = filtered.filter(l => {
+          const b = (l.branch_name || '').trim();
+          return b ? b === effectiveBranch : branchCoNames.has(l.credit_officer);
+        });
+      } else {
+        filtered = [];
+      }
     } else if (role === 'អ្នកគ្រប់គ្រងទូទៅ' || role === 'General Manager') {
-      if (effectiveBranch) filtered = filtered.filter(l => l.branch_name === effectiveBranch);
+      if (effectiveBranch) filtered = filtered.filter(l => (l.branch_name || '').trim() === effectiveBranch);
     } else if (role === 'Admin') {
-      if (branch && branch.trim() !== '' && branch !== 'all') {
-        filtered = filtered.filter(l => l.branch_name === branch.trim());
+      if (effectiveBranch) {
+        const branchCoNames = new Set(
+          mockDB.creditOfficers
+            .filter(co => (co.branch_name || '').trim() === effectiveBranch)
+            .map(co => co.name)
+        );
+        filtered = filtered.filter(l => {
+          const b = (l.branch_name || '').trim();
+          return b ? b === effectiveBranch : branchCoNames.has(l.credit_officer);
+        });
       }
     } else {
-      if (effectiveBranch) filtered = filtered.filter(l => l.branch_name === effectiveBranch);
+      if (effectiveBranch) filtered = filtered.filter(l => (l.branch_name || '').trim() === effectiveBranch);
       if (creditOfficer && creditOfficer.trim() !== '') {
         filtered = filtered.filter(l => l.credit_officer === creditOfficer.trim());
       }
@@ -767,7 +1045,7 @@ router.get('/loans', async (req, res) => {
 // -------------------------------------------------------------
 router.post('/resolutions', async (req, res) => {
   try {
-    const { loanCode, customerName, creditOfficer, paymentDate, promisedAmount, solution, meetingDate } = req.body;
+    const { loanCode, customerName, creditOfficer, paymentDate, promisedAmount, customerClassification, solution, meetingDate } = req.body;
 
     if (!loanCode || !customerName || !creditOfficer || !paymentDate || !solution) {
       return res.status(400).json({
@@ -776,9 +1054,15 @@ router.post('/resolutions', async (req, res) => {
       });
     }
 
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
     const today = getLocalDateString();
     const visitDate = meetingDate || null;
     const pAmount = parseFloat(promisedAmount || 0);
+    const classification = (customerClassification && String(customerClassification).trim())
+      ? String(customerClassification).trim().slice(0, 100)
+      : null;
 
     if (isLiveDB()) {
       const pool = getPool();
@@ -787,8 +1071,34 @@ router.post('/resolutions', async (req, res) => {
       try {
         await connection.beginTransaction();
 
-        const [[loanRow]] = await connection.query('SELECT branch_name FROM loans WHERE loan_code = ?', [loanCode]);
-        const branchName = (loanRow && loanRow.branch_name) ? loanRow.branch_name : (req.body.branchName || null);
+        const [[loanRow]] = await connection.query('SELECT branch_name, credit_officer FROM loans WHERE loan_code = ?', [loanCode]);
+        let loanBranch = (loanRow && loanRow.branch_name && String(loanRow.branch_name).trim())
+          ? String(loanRow.branch_name).trim()
+          : null;
+        if (!loanBranch && loanRow && loanRow.credit_officer) {
+          const [[loanCoRow]] = await connection.query('SELECT branch_name FROM credit_officers WHERE name = ? LIMIT 1', [loanRow.credit_officer]);
+          if (loanCoRow && loanCoRow.branch_name && String(loanCoRow.branch_name).trim()) {
+            loanBranch = String(loanCoRow.branch_name).trim();
+          }
+        }
+
+        if (scopedBranch && loanBranch && loanBranch !== scopedBranch) {
+          await connection.rollback();
+          connection.release();
+          return res.status(403).json({
+            success: false,
+            message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ កម្ចី ${loanCode} ស្ថិតក្រោមសាខា "${loanBranch}" មិនមែនសាខា "${scopedBranch}" របស់លោកអ្នកទេ!`
+          });
+        }
+
+        let branchName = loanBranch
+          || (scopedBranch || (req.body.branchName && String(req.body.branchName).trim() ? String(req.body.branchName).trim() : null));
+        if (!branchName && creditOfficer) {
+          const [[coRow]] = await connection.query('SELECT branch_name FROM credit_officers WHERE name = ? LIMIT 1', [creditOfficer]);
+          if (coRow && coRow.branch_name && String(coRow.branch_name).trim()) {
+            branchName = String(coRow.branch_name).trim();
+          }
+        }
 
         // 1. Mark previous active PAR record for this loan as 'Closed'
         await connection.query(
@@ -799,9 +1109,9 @@ router.post('/resolutions', async (req, res) => {
         // 2. Insert new record as 'Open'
         await connection.query(`
           INSERT INTO par_records 
-          (loan_code, customer_name, branch_name, credit_officer, meeting_date, payment_date, promised_amount, solution, report_date, status)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open')
-        `, [loanCode, customerName, branchName, creditOfficer, visitDate, paymentDate, pAmount, solution, today]);
+          (loan_code, customer_name, branch_name, credit_officer, meeting_date, payment_date, promised_amount, customer_classification, solution, report_date, status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open')
+        `, [loanCode, customerName, branchName, creditOfficer, visitDate, paymentDate, pAmount, classification, solution, today]);
 
         // 3. Mark is_reported = 1, remark = '1', and last_reported_date = local Cambodia date in loans table
         await connection.query(
@@ -824,6 +1134,15 @@ router.post('/resolutions', async (req, res) => {
     }
 
     // Mock Fallback
+    const mockLoanForBranch = mockDB.loans.find(l => l.loan_code === loanCode);
+    const mockLoanBranch = (mockLoanForBranch && mockLoanForBranch.branch_name) ? String(mockLoanForBranch.branch_name).trim() : '';
+    if (scopedBranch && mockLoanBranch && mockLoanBranch !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ កម្ចី ${loanCode} ស្ថិតក្រោមសាខា "${mockLoanBranch}" មិនមែនសាខា "${scopedBranch}" របស់លោកអ្នកទេ!`
+      });
+    }
+
     // 1. Update previous active record to Closed
     mockDB.parRecords.forEach(r => {
       if (r.loan_code === loanCode && r.status === 'Open') {
@@ -832,14 +1151,22 @@ router.post('/resolutions', async (req, res) => {
     });
 
     // 2. Append new record
+    const mockCoForBranch = mockDB.creditOfficers.find(c => c.name === creditOfficer);
+    const resolvedMockBranch = mockLoanBranch
+      || scopedBranch
+      || (req.body.branchName || '')
+      || (mockCoForBranch && mockCoForBranch.branch_name)
+      || '';
     mockDB.parRecords.push({
       id: mockDB.parRecords.length + 1,
       loan_code: loanCode,
       customer_name: customerName,
+      branch_name: resolvedMockBranch,
       credit_officer: creditOfficer,
       meeting_date: visitDate,
       payment_date: paymentDate,
       promised_amount: pAmount,
+      customer_classification: classification || '',
       solution: solution,
       report_date: today,
       status: 'Open'
@@ -878,6 +1205,9 @@ router.post('/resolutions/settle', async (req, res) => {
       });
     }
 
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
     const today = getLocalDateString();
     const payoffText = note && String(note).trim() ? ` [${String(note).trim()}]` : ' [បានបង់ដាច់ / Paid Off]';
 
@@ -887,6 +1217,30 @@ router.post('/resolutions/settle', async (req, res) => {
 
       try {
         await connection.beginTransaction();
+
+        if (scopedBranch) {
+          const [[loanRow]] = await connection.query('SELECT branch_name, credit_officer FROM loans WHERE loan_code = ? LIMIT 1', [loanCode]);
+          let targetBranch = (loanRow && loanRow.branch_name && String(loanRow.branch_name).trim()) || '';
+          if (!targetBranch) {
+            const [[parRow]] = await connection.query(
+              "SELECT branch_name FROM par_records WHERE loan_code = ? AND branch_name IS NOT NULL AND TRIM(branch_name) != '' ORDER BY id DESC LIMIT 1",
+              [loanCode]
+            );
+            targetBranch = (parRow && parRow.branch_name && String(parRow.branch_name).trim()) || '';
+          }
+          if (!targetBranch && loanRow && loanRow.credit_officer) {
+            const [[coRow]] = await connection.query('SELECT branch_name FROM credit_officers WHERE name = ? LIMIT 1', [loanRow.credit_officer]);
+            targetBranch = (coRow && coRow.branch_name && String(coRow.branch_name).trim()) || '';
+          }
+          if (targetBranch && targetBranch !== scopedBranch) {
+            await connection.rollback();
+            connection.release();
+            return res.status(403).json({
+              success: false,
+              message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ កម្ចី ${loanCode} ស្ថិតក្រោមសាខា "${targetBranch}" មិនមែនសាខា "${scopedBranch}" របស់លោកអ្នកទេ!`
+            });
+          }
+        }
 
         // 1. Mark all Open PAR records for this loan as 'Closed' with payoff note
         await connection.query(`
@@ -920,6 +1274,18 @@ router.post('/resolutions/settle', async (req, res) => {
     }
 
     // Mock Fallback
+    const loan = mockDB.loans.find(l => l.loan_code === loanCode);
+    if (scopedBranch) {
+      const mockPar = mockDB.parRecords.find(r => r.loan_code === loanCode && r.branch_name);
+      const targetBranch = ((loan && loan.branch_name) || (mockPar && mockPar.branch_name) || '').trim();
+      if (targetBranch && targetBranch !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ កម្ចី ${loanCode} ស្ថិតក្រោមសាខា "${targetBranch}" មិនមែនសាខា "${scopedBranch}" របស់លោកអ្នកទេ!`
+        });
+      }
+    }
+
     mockDB.parRecords.forEach(r => {
       if (r.loan_code === loanCode && r.status === 'Open') {
         r.status = 'Closed';
@@ -927,7 +1293,6 @@ router.post('/resolutions/settle', async (req, res) => {
       }
     });
 
-    const loan = mockDB.loans.find(l => l.loan_code === loanCode);
     if (loan) {
       loan.is_reported = 1;
       loan.remark = 'បង់ដាច់';
@@ -945,18 +1310,15 @@ router.post('/resolutions/settle', async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// GET /api/reports - Fetch PAR Report Data (Strict Branch Scoping & Continuous History)
+// GET /api/reports - Fetch PAR Report Data (Due/Overdue & Open Status Only, Strict Branch Scoping)
 // -------------------------------------------------------------
 router.get('/reports', async (req, res) => {
   try {
-    const { filterDate, filterCO, status, userRole, userBranch, branch, filterBranch } = req.query;
-    const filterStatus = status; // 'Open', 'Closed', or undefined/null/'all' (continuous history)
-    const role = (userRole || '').trim();
-
-    // Branch Scoping: non-Admin users are strictly locked to their own branch
-    const effectiveBranch = (role === 'Admin')
-      ? (filterBranch || branch || null)
-      : (userBranch || branch || null);
+    const { filterDate, filterCO } = req.query;
+    const { effectiveBranch: normalizedBranch, isGlobalAdminUser } = await resolveEffectiveScope(req, { queryBranchKey: 'filterBranch' });
+    const today = getLocalDateString();
+    const rawFilterDate = filterDate ? String(filterDate).trim() : '';
+    const checkDate = /^\d{4}-\d{2}-\d{2}$/.test(rawFilterDate) ? rawFilterDate : today;
 
     const headers = [
       'លេខកូដកម្ចី',
@@ -964,6 +1326,7 @@ router.get('/reports', async (req, res) => {
       'ប្រាក់ដើមនៅជំពាក់',
       'កាលបរិច្ឆេទណាត់បង់',
       'ចំនួនទឹកប្រាក់សន្យា',
+      'ចំណាត់ថ្នាក់អតិថិជន',
       'កាលបរិច្ឆេទចុះជួប',
       'កាលបរិច្ឆេទរាយការណ៍',
       'មន្ត្រីឥណទាន',
@@ -978,11 +1341,12 @@ router.get('/reports', async (req, res) => {
           p.id,
           p.loan_code,
           p.customer_name,
-          COALESCE(p.branch_name, l.branch_name, co.branch_name, '') AS branch_name,
+          COALESCE(NULLIF(TRIM(p.branch_name), ''), NULLIF(TRIM(l.branch_name), ''), NULLIF(TRIM(co.branch_name), ''), '') AS branch_name,
           COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS payoff_amount,
           COALESCE(l.currency, 'KHR') AS currency,
           DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS payment_date,
           COALESCE(p.promised_amount, 0.00) AS promised_amount,
+          COALESCE(p.customer_classification, '') AS customer_classification,
           COALESCE(DATE_FORMAT(p.meeting_date, '%Y-%m-%d'), '') AS meeting_date,
           DATE_FORMAT(p.report_date, '%Y-%m-%d') AS report_date,
           p.credit_officer,
@@ -993,24 +1357,18 @@ router.get('/reports', async (req, res) => {
         FROM par_records p
         LEFT JOIN loans l ON p.loan_code = l.loan_code
         LEFT JOIN credit_officers co ON p.credit_officer = co.name
-        WHERE 1=1
+        WHERE p.status = 'Open'
+          AND p.payment_date IS NOT NULL
+          AND p.payment_date <= ?
       `;
-      const params = [];
+      const params = [checkDate];
 
-      // Enforce Branch Isolation: All non-Admin roles CANNOT see other branches' PAR reports
-      if (effectiveBranch && effectiveBranch.trim() !== '' && effectiveBranch !== 'all' && effectiveBranch !== 'ទូទាំងស្ថាប័ន') {
-        sql += ` AND (p.branch_name = ? OR l.branch_name = ? OR co.branch_name = ?)`;
-        params.push(effectiveBranch.trim(), effectiveBranch.trim(), effectiveBranch.trim());
-      }
-
-      if (filterStatus && filterStatus !== 'all') {
-        sql += ` AND p.status = ?`;
-        params.push(filterStatus);
-      }
-
-      if (filterDate) {
-        sql += ` AND p.payment_date <= ?`;
-        params.push(filterDate);
+      // Enforce Strict Branch Isolation: Only Global Admin can view all branches; Branch Admin & all other roles are locked to their own branch
+      if (normalizedBranch) {
+        sql += ` AND COALESCE(NULLIF(TRIM(p.branch_name), ''), NULLIF(TRIM(l.branch_name), ''), NULLIF(TRIM(co.branch_name), '')) = ?`;
+        params.push(normalizedBranch);
+      } else if (!isGlobalAdminUser) {
+        sql += ` AND 1 = 0`;
       }
 
       if (filterCO && filterCO.trim() !== '') {
@@ -1040,6 +1398,7 @@ router.get('/reports', async (req, res) => {
           paymentDate: r.payment_date,
           promisedAmountFormatted: promisedFormatted,
           rawPromisedAmount: Number(r.promised_amount || 0),
+          customerClassification: r.customer_classification || '',
           meetingDate: r.meeting_date || '-',
           reportDate: r.report_date,
           creditOfficer: r.credit_officer,
@@ -1059,7 +1418,7 @@ router.get('/reports', async (req, res) => {
         };
       });
 
-      return res.json({ success: true, headers, data });
+      return res.json({ success: true, asOfDate: checkDate, headers, data });
     }
 
     // Mock Fallback
@@ -1068,18 +1427,28 @@ router.get('/reports', async (req, res) => {
       payoffMap[l.loan_code] = l.outstanding_principal || l.principal_amount || 0;
     });
 
-    let records = [...mockDB.parRecords];
+    let records = mockDB.parRecords.filter(
+      r => r.status === 'Open' && r.payment_date && r.payment_date <= checkDate
+    );
 
-    if (effectiveBranch && effectiveBranch.trim() !== '' && effectiveBranch !== 'all') {
-      records = records.filter(r => r.branch_name === effectiveBranch.trim());
-    }
-
-    if (filterStatus && filterStatus !== 'all') {
-      records = records.filter(r => r.status === filterStatus);
-    }
-
-    if (filterDate) {
-      records = records.filter(r => r.payment_date <= filterDate);
+    if (normalizedBranch) {
+      const loanBranchMap = {};
+      mockDB.loans.forEach(l => {
+        if (l.branch_name) loanBranchMap[l.loan_code] = l.branch_name.trim();
+      });
+      const coBranchMap = {};
+      mockDB.creditOfficers.forEach(c => {
+        if (c.branch_name) coBranchMap[c.name] = c.branch_name.trim();
+      });
+      records = records.filter(r => {
+        const recBranch = (r.branch_name && r.branch_name.trim())
+          || loanBranchMap[r.loan_code]
+          || coBranchMap[r.credit_officer]
+          || '';
+        return recBranch === normalizedBranch;
+      });
+    } else if (!isGlobalAdminUser) {
+      records = [];
     }
 
     if (filterCO && filterCO.trim() !== '') {
@@ -1106,6 +1475,7 @@ router.get('/reports', async (req, res) => {
         paymentDate: r.payment_date,
         promisedAmountFormatted: promisedFormatted,
         rawPromisedAmount: Number(r.promised_amount || 0),
+        customerClassification: r.customer_classification || '',
         meetingDate: r.meeting_date || '-',
         reportDate: r.report_date,
         creditOfficer: r.credit_officer,
@@ -1125,7 +1495,7 @@ router.get('/reports', async (req, res) => {
       };
     });
 
-    return res.json({ success: true, headers, data });
+    return res.json({ success: true, asOfDate: checkDate, headers, data });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1192,6 +1562,14 @@ router.get('/telegram/config', async (req, res) => {
 // POST /api/telegram/config
 router.post('/telegram/config', async (req, res) => {
   try {
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    if (!isGlobalAdmin(authUser)) {
+      return res.status(403).json({
+        success: false,
+        message: 'សិទ្ធិមិនគ្រប់គ្រាន់៖ មានតែ Admin ទូទាំងស្ថាប័នប៉ុណ្ណោះដែលអាចកែប្រែការកំណត់ Telegram Bot រួមបាន!'
+      });
+    }
     const { botToken, chatId } = req.body;
     process.env.TELEGRAM_BOT_TOKEN = (botToken || '').trim();
     process.env.TELEGRAM_CHAT_ID = (chatId || '').trim();
@@ -1221,11 +1599,20 @@ router.post('/telegram/config', async (req, res) => {
   }
 });
 
-// GET /api/branches - Fetch list of unique branches from Staff list
+// GET /api/branches - Fetch list of unique branches from Staff list (scoped to user's branch if branch-restricted)
 router.get('/branches', async (req, res) => {
   try {
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
     if (isLiveDB()) {
       const pool = getPool();
+      const params = [];
+      let whereExtra = '';
+      if (scopedBranch) {
+        whereExtra = ' AND TRIM(branch_name) = ?';
+        params.push(scopedBranch);
+      }
       const [rows] = await pool.query(`
         SELECT 
           branch_name AS branchName, 
@@ -1234,31 +1621,43 @@ router.get('/branches', async (req, res) => {
         FROM credit_officers 
         WHERE branch_name IS NOT NULL AND TRIM(branch_name) != '' 
           AND status = 'active'
+          ${whereExtra}
         GROUP BY branch_name
         ORDER BY branch_name ASC
-      `);
+      `, params);
       return res.json({ success: true, branches: rows });
     }
 
     // Mock Mode
     const map = {};
-    mockDB.creditOfficers.filter(c => c.branch_name && c.status === 'active').forEach(c => {
-      if (!map[c.branch_name]) {
-        map[c.branch_name] = { branchName: c.branch_name, groupChatId: c.group_chat_id || '', staffCount: 0 };
-      }
-      map[c.branch_name].staffCount++;
-    });
+    mockDB.creditOfficers
+      .filter(c => c.branch_name && c.status === 'active' && (!scopedBranch || c.branch_name.trim() === scopedBranch))
+      .forEach(c => {
+        if (!map[c.branch_name]) {
+          map[c.branch_name] = { branchName: c.branch_name, groupChatId: c.group_chat_id || '', staffCount: 0 };
+        }
+        map[c.branch_name].staffCount++;
+      });
     return res.json({ success: true, branches: Object.values(map) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// GET /api/telegram/branches - Fetch list of branches with their Group Chat IDs
+// GET /api/telegram/branches - Fetch list of branches with their Group Chat IDs (scoped to user's branch if branch-restricted)
 router.get('/telegram/branches', async (req, res) => {
   try {
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
     if (isLiveDB()) {
       const pool = getPool();
+      const params = [];
+      let whereExtra = '';
+      if (scopedBranch) {
+        whereExtra = ' AND TRIM(branch_name) = ?';
+        params.push(scopedBranch);
+      }
       const [rows] = await pool.query(`
         SELECT 
           branch_name AS branchName, 
@@ -1267,135 +1666,191 @@ router.get('/telegram/branches', async (req, res) => {
         FROM credit_officers 
         WHERE branch_name IS NOT NULL AND TRIM(branch_name) != '' 
           AND status = 'active'
+          ${whereExtra}
         GROUP BY branch_name, group_chat_id
         ORDER BY branch_name ASC
-      `);
+      `, params);
       return res.json({ success: true, branches: rows });
     }
 
     // Mock Mode
     const map = {};
-    mockDB.creditOfficers.filter(c => c.branch_name && c.status === 'active').forEach(c => {
-      if (!map[c.branch_name]) {
-        map[c.branch_name] = { branchName: c.branch_name, groupChatId: c.group_chat_id || '', staffCount: 0 };
-      }
-      map[c.branch_name].staffCount++;
-    });
+    mockDB.creditOfficers
+      .filter(c => c.branch_name && c.status === 'active' && (!scopedBranch || c.branch_name.trim() === scopedBranch))
+      .forEach(c => {
+        if (!map[c.branch_name]) {
+          map[c.branch_name] = { branchName: c.branch_name, groupChatId: c.group_chat_id || '', staffCount: 0 };
+        }
+        map[c.branch_name].staffCount++;
+      });
     return res.json({ success: true, branches: Object.values(map) });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
 });
 
-// GET /api/telegram/preview - Preview report message before sending
+async function fetchTelegramParRecords({ filterDate, filterCO, filterBranch }) {
+  const today = getLocalDateString();
+  const checkDate = filterDate || today;
+  const rawBranch = (filterBranch || '').trim();
+  const effectiveBranch =
+    rawBranch && rawBranch !== 'all' && rawBranch !== 'ទូទាំងស្ថាប័ន' ? rawBranch : null;
+
+  let records = [];
+  if (isLiveDB()) {
+    const pool = getPool();
+    let sql = `
+      SELECT 
+        p.id,
+        p.loan_code,
+        p.customer_name,
+        COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS payoff_amount,
+        COALESCE(l.currency, 'KHR') AS currency,
+        DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS payment_date,
+        COALESCE(p.promised_amount, 0.00) AS promised_amount,
+        COALESCE(p.customer_classification, '') AS customer_classification,
+        COALESCE(DATE_FORMAT(p.meeting_date, '%Y-%m-%d'), '') AS meeting_date,
+        DATE_FORMAT(p.report_date, '%Y-%m-%d') AS report_date,
+        p.credit_officer,
+        p.solution,
+        COALESCE(l.customer_phone, '') AS customer_phone,
+        COALESCE(l.village, '') AS village,
+        COALESCE(NULLIF(TRIM(p.branch_name), ''), NULLIF(TRIM(l.branch_name), ''), NULLIF(TRIM(co.branch_name), ''), '') AS branch_name
+      FROM par_records p
+      LEFT JOIN loans l ON p.loan_code = l.loan_code
+      LEFT JOIN credit_officers co ON p.credit_officer = co.name
+      WHERE p.status = 'Open'
+        AND p.payment_date IS NOT NULL
+        AND p.payment_date <= ?
+    `;
+    const params = [checkDate];
+    if (effectiveBranch) {
+      sql += ` AND COALESCE(NULLIF(TRIM(p.branch_name), ''), NULLIF(TRIM(l.branch_name), ''), NULLIF(TRIM(co.branch_name), '')) = ?`;
+      params.push(effectiveBranch);
+    }
+    if (filterCO && filterCO.trim() !== '') {
+      sql += ` AND p.credit_officer = ?`;
+      params.push(filterCO.trim());
+    }
+    sql += ` ORDER BY p.payment_date ASC, p.credit_officer ASC, p.id DESC`;
+
+    const [rows] = await pool.query(sql, params);
+    records = rows;
+  } else {
+    const loanMap = new Map(mockDB.loans.map(l => [l.loan_code, l]));
+    const coMap = new Map(mockDB.creditOfficers.map(c => [c.name, c]));
+
+    records = mockDB.parRecords
+      .filter(r => r.status === 'Open' && r.payment_date && r.payment_date <= checkDate)
+      .map(r => {
+        const loan = loanMap.get(r.loan_code) || {};
+        const co = coMap.get(r.credit_officer) || {};
+        return {
+          ...r,
+          village: r.village || loan.village || '',
+          currency: r.currency || loan.currency || 'KHR',
+          payoff_amount: loan.outstanding_principal || loan.principal_amount || loan.payoff_amount || 0,
+          customer_phone: loan.customer_phone || '',
+          branch_name: (r.branch_name || loan.branch_name || co.branch_name || '').trim()
+        };
+      });
+
+    if (effectiveBranch) {
+      records = records.filter(r => r.branch_name === effectiveBranch);
+    }
+    if (filterCO && filterCO.trim() !== '') {
+      records = records.filter(r => r.credit_officer === filterCO.trim());
+    }
+    records.sort(
+      (a, b) =>
+        (a.payment_date || '').localeCompare(b.payment_date || '') ||
+        (a.credit_officer || '').localeCompare(b.credit_officer || '') ||
+        b.id - a.id
+    );
+  }
+
+  return { records, today, checkDate, effectiveBranch };
+}
+
+// GET /api/telegram/preview - Preview per-CO PDF report tables before sending
 router.get('/telegram/preview', async (req, res) => {
   try {
     const { filterDate, filterCO, filterBranch } = req.query;
-    const today = getLocalDateString();
-    const checkDate = filterDate || today;
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
 
-    let records = [];
-    if (isLiveDB()) {
-      const pool = getPool();
-      let sql = `
-        SELECT 
-          p.id,
-          p.loan_code,
-          p.customer_name,
-          COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS payoff_amount,
-          COALESCE(l.currency, 'KHR') AS currency,
-          DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS payment_date,
-          COALESCE(p.promised_amount, 0.00) AS promised_amount,
-          COALESCE(DATE_FORMAT(p.meeting_date, '%Y-%m-%d'), '') AS meeting_date,
-          DATE_FORMAT(p.report_date, '%Y-%m-%d') AS report_date,
-          p.credit_officer,
-          p.solution,
-          COALESCE(l.customer_phone, '') AS customer_phone,
-          COALESCE(l.village, '') AS village,
-          COALESCE(co.branch_name, l.branch_name, '') AS branch_name
-        FROM par_records p
-        LEFT JOIN loans l ON p.loan_code = l.loan_code
-        LEFT JOIN credit_officers co ON p.credit_officer = co.name
-        WHERE p.status = 'Open'
-          AND p.payment_date <= ?
-      `;
-      const params = [checkDate];
-      if (filterBranch && filterBranch.trim() !== '') {
-        sql += ` AND (co.branch_name = ? OR l.branch_name = ?)`;
-        params.push(filterBranch.trim(), filterBranch.trim());
-      }
-      if (filterCO && filterCO.trim() !== '') {
-        sql += ` AND p.credit_officer = ?`;
-        params.push(filterCO.trim());
-      }
-      sql += ` ORDER BY p.payment_date ASC, p.id DESC`;
-
-      const [rows] = await pool.query(sql, params);
-      records = rows;
-    } else {
-      records = mockDB.parRecords.filter(r => r.status === 'Open' && r.payment_date <= checkDate);
-      if (filterBranch && filterBranch.trim() !== '') {
-        const branchCos = mockDB.creditOfficers.filter(c => c.branch_name === filterBranch.trim()).map(c => c.name);
-        records = records.filter(r => branchCos.includes(r.credit_officer));
-      }
-      if (filterCO && filterCO.trim() !== '') {
-        records = records.filter(r => r.credit_officer === filterCO.trim());
-      }
-      records.sort((a, b) => (a.payment_date || '').localeCompare(b.payment_date || '') || b.id - a.id);
+    if (scopedBranch && filterBranch && !isGlobalBranchValue(filterBranch) && String(filterBranch).trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លោកអ្នកមានសិទ្ធិមើលរបាយការណ៍សម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+      });
     }
+
+    const { records, today, checkDate, effectiveBranch } = await fetchTelegramParRecords({
+      filterDate,
+      filterCO,
+      filterBranch: scopedBranch || filterBranch
+    });
+
+    const displayBranch = effectiveBranch || 'ទូទាំងស្ថាប័ន';
 
     if (!records || records.length === 0) {
       return res.json({
         success: true,
         count: 0,
+        fileCount: 0,
+        asOfDate: checkDate,
+        today,
+        totalPromisedFormatted: '៛ 0',
+        groups: [],
         records: [],
-        previewText: `មិនមានអតិថិជនណាដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី ${checkDate} ឡើយ${filterBranch ? ` សម្រាប់សាខា ${filterBranch}` : ''}។`
+        previewText: `មិនមានអតិថិជនណាដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី ${checkDate} ឡើយ${effectiveBranch ? ` សម្រាប់សាខា ${effectiveBranch}` : ''}។`
       });
     }
 
-    const totalPromised = records.reduce((sum, r) => sum + Number(r.promised_amount || 0), 0);
-    let preview = `📢 របាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ (PAR)\n` +
-      (filterBranch ? `🏢 សាខា៖ ${filterBranch}\n` : '') +
-      `📅 គិតត្រឹមថ្ងៃ៖ ${checkDate}\n` +
-      (filterCO ? `👤 មន្ត្រីឥណទាន៖ ${filterCO}\n` : '') +
-      `👥 ចំនួនអតិថិជនមិនទាន់បង់៖ ${records.length} នាក់\n` +
-      `💰 ទឹកប្រាក់សន្យាសរុប៖ ៛ ${totalPromised.toLocaleString('en-US')}\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-    records.forEach((r, idx) => {
-      const pDate = r.payment_date;
-      let lateTag = '';
-      if (pDate < today) {
-        const diffDays = Math.round((new Date(today) - new Date(pDate)) / (1000 * 60 * 60 * 24));
-        lateTag = `⚠️ (ហួស ${diffDays} ថ្ងៃ)`;
-      } else if (pDate === today) {
-        lateTag = `🔔 (ដល់ថ្ងៃណាត់ថ្ងៃនេះ)`;
-      } else {
-        lateTag = `📌 (ជិតដល់ថ្ងៃណាត់)`;
-      }
-
-      const isKHR = (r.currency || 'KHR') === 'KHR';
-      const sym = isKHR ? '៛ ' : '$';
-      const pAmtFormatted = r.promised_amount > 0 ? `${sym}${Number(r.promised_amount).toLocaleString('en-US')}` : '-';
-      const payoffFormatted = `${sym}${Number(r.payoff_amount).toLocaleString('en-US')}`;
-
-      preview += `${idx + 1}️⃣ ${r.customer_name} (កូដ: ${r.loan_code})\n` +
-        `   • ភូមិ៖ ${r.village || '-'}\n` +
-        `   • មន្ត្រីទទួលបន្ទុក៖ ${r.credit_officer}\n` +
-        (r.customer_phone ? `   • ទូរស័ព្ទ៖ ${r.customer_phone}\n` : '') +
-        `   • ថ្ងៃណាត់បង់៖ ${pDate} ${lateTag}\n` +
-        `   • ចំនួនទឹកប្រាក់សន្យា៖ ${pAmtFormatted}\n` +
-        `   • ប្រាក់ដើមនៅជំពាក់៖ ${payoffFormatted}\n` +
-        `   • ដំណោះស្រាយ៖ ${r.solution || '-'}\n\n`;
+    const totalPromisedFormatted = formatTotalSummary(records);
+    const mapRow = (r, idx) => ({
+      no: idx + 1,
+      creditOfficer: r.credit_officer || '-',
+      village: r.village || '-',
+      loanCode: r.loan_code || '-',
+      promisedAmount: Number(r.promised_amount || 0),
+      promisedAmountFormatted: formatCurrencyAmount(r.promised_amount, r.currency),
+      paymentDate: r.payment_date || '-',
+      customerClassification: r.customer_classification || '-',
+      solution: r.solution || '-',
+      customerName: r.customer_name || '',
+      currency: r.currency || 'KHR'
     });
 
-    preview += `━━━━━━━━━━━━━━━━━━━━\n` +
-      `⚠️ សូមមន្ត្រីឥណទានទទួលបន្ទុក មេត្តាជួយចុះជួប និងតាមដានការប្រមូលបំណុលឱ្យបានទាន់ពេលវេលា។ សូមអរគុណ!`;
+    const previewRows = records.map(mapRow);
+    const grouped = groupRecordsByCreditOfficer(records).map(g => ({
+      creditOfficer: g.creditOfficer,
+      filename: g.filename,
+      branchLabel: effectiveBranch || (g.records[0] && g.records[0].branch_name) || displayBranch,
+      count: g.records.length,
+      totalPromisedFormatted: formatTotalSummary(g.records),
+      records: g.records.map(mapRow)
+    }));
+
+    let preview =
+      `📄 របាយការណ៍ PDF បំបែកតាមមន្ត្រីឥណទាន (${grouped.length} ឯកសារ)\n` +
+      `🏢 សាខា៖ ${displayBranch}\n` +
+      `📅 គិតត្រឹមថ្ងៃ៖ ${checkDate}\n` +
+      (filterCO ? `👤 មន្ត្រីឥណទាន៖ ${filterCO}\n` : '') +
+      `👥 ចំនួនអតិថិជនសរុប៖ ${records.length} នាក់\n` +
+      `💰 ប្រាក់សន្យាបង់សរុប៖ ${totalPromisedFormatted}`;
 
     return res.json({
       success: true,
       count: records.length,
-      records,
+      fileCount: grouped.length,
+      asOfDate: checkDate,
+      today,
+      branchLabel: displayBranch,
+      totalPromisedFormatted,
+      groups: grouped,
+      records: previewRows,
       previewText: preview
     });
   } catch (err) {
@@ -1403,20 +1858,86 @@ router.get('/telegram/preview', async (req, res) => {
   }
 });
 
-// POST /api/telegram/send-report - Dispatch report to Telegram
+// GET /api/telegram/preview-pdf - Generate and stream the exact PDF report for preview/download
+router.get('/telegram/preview-pdf', async (req, res) => {
+  try {
+    const { filterDate, filterCO, filterBranch } = req.query;
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
+    if (scopedBranch && filterBranch && !isGlobalBranchValue(filterBranch) && String(filterBranch).trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លោកអ្នកមានសិទ្ធិទាញយក PDF សម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+      });
+    }
+
+    const { records, today, checkDate, effectiveBranch } = await fetchTelegramParRecords({
+      filterDate,
+      filterCO,
+      filterBranch: scopedBranch || filterBranch
+    });
+
+    if (!records || records.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `មិនមានទិន្នន័យសម្រាប់បង្កើតរបាយការណ៍ PDF ត្រឹមថ្ងៃទី ${checkDate} ឡើយ${effectiveBranch ? ` សម្រាប់សាខា ${effectiveBranch}` : ''}!`
+      });
+    }
+
+    const coLabel = (filterCO || '').trim();
+    const resolvedBranch =
+      effectiveBranch || (coLabel && records[0] && records[0].branch_name) || 'ទូទាំងស្ថាប័ន';
+
+    const pdfBuffer = await generateParReportPdf({
+      records,
+      checkDate,
+      today,
+      filterBranch: resolvedBranch,
+      filterCO: coLabel
+    });
+
+    const filename = buildPdfFilename(resolvedBranch, checkDate, coLabel);
+    const asciiFallback = `PAR_Report_${checkDate}.pdf`;
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(pdfBuffer);
+  } catch (err) {
+    console.error('Error generating Telegram preview PDF:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/telegram/send-report - Generate per-CO PDF reports and dispatch to Telegram via sendDocument
 router.post('/telegram/send-report', async (req, res) => {
   try {
     const { botToken, chatId, filterDate, filterCO, filterBranch, saveConfig } = req.body;
+    const authUser = await resolveVerifiedAuthUser(req);
+    const scopedBranch = getScopedBranch(authUser);
+
+    if (scopedBranch && filterBranch && !isGlobalBranchValue(filterBranch) && String(filterBranch).trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លោកអ្នកមានសិទ្ធិផ្ញើរបាយការណ៍ Telegram សម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+      });
+    }
+
+    const enforcedFilterBranch = scopedBranch || filterBranch;
 
     const savedConfig = await getTelegramConfig();
     const token = (botToken || '').trim() || savedConfig.botToken;
     let targetChatId = (chatId || '').trim();
 
-    if (!targetChatId && filterBranch && isLiveDB()) {
+    if (!targetChatId && enforcedFilterBranch && isLiveDB()) {
       const pool = getPool();
       const [bRows] = await pool.query(
-        'SELECT group_chat_id FROM credit_officers WHERE branch_name = ? AND group_chat_id IS NOT NULL AND group_chat_id != "" LIMIT 1',
-        [filterBranch.trim()]
+        'SELECT group_chat_id FROM credit_officers WHERE TRIM(branch_name) = ? AND group_chat_id IS NOT NULL AND group_chat_id != "" LIMIT 1',
+        [String(enforcedFilterBranch).trim()]
       );
       if (bRows.length > 0 && bRows[0].group_chat_id) {
         targetChatId = bRows[0].group_chat_id.trim();
@@ -1434,7 +1955,8 @@ router.post('/telegram/send-report', async (req, res) => {
       });
     }
 
-    if (saveConfig) {
+    // Only Global Admin may overwrite shared global Telegram system_settings
+    if (saveConfig && (!authUser || isGlobalAdmin(authUser))) {
       process.env.TELEGRAM_BOT_TOKEN = token;
       process.env.TELEGRAM_CHAT_ID = targetChatId;
       if (isLiveDB()) {
@@ -1454,143 +1976,78 @@ router.post('/telegram/send-report', async (req, res) => {
       }
     }
 
-    const today = getLocalDateString();
-    const checkDate = filterDate || today;
-
-    let records = [];
-    if (isLiveDB()) {
-      const pool = getPool();
-      let sql = `
-        SELECT 
-          p.id,
-          p.loan_code,
-          p.customer_name,
-          COALESCE(l.outstanding_principal, l.principal_amount, 0.00) AS payoff_amount,
-          COALESCE(l.currency, 'KHR') AS currency,
-          DATE_FORMAT(p.payment_date, '%Y-%m-%d') AS payment_date,
-          COALESCE(p.promised_amount, 0.00) AS promised_amount,
-          COALESCE(DATE_FORMAT(p.meeting_date, '%Y-%m-%d'), '') AS meeting_date,
-          DATE_FORMAT(p.report_date, '%Y-%m-%d') AS report_date,
-          p.credit_officer,
-          p.solution,
-          COALESCE(l.customer_phone, '') AS customer_phone,
-          COALESCE(l.village, '') AS village,
-          COALESCE(co.branch_name, l.branch_name, '') AS branch_name
-        FROM par_records p
-        LEFT JOIN loans l ON p.loan_code = l.loan_code
-        LEFT JOIN credit_officers co ON p.credit_officer = co.name
-        WHERE p.status = 'Open'
-          AND p.payment_date <= ?
-      `;
-      const params = [checkDate];
-      if (filterBranch && filterBranch.trim() !== '') {
-        sql += ` AND (co.branch_name = ? OR l.branch_name = ?)`;
-        params.push(filterBranch.trim(), filterBranch.trim());
-      }
-      if (filterCO && filterCO.trim() !== '') {
-        sql += ` AND p.credit_officer = ?`;
-        params.push(filterCO.trim());
-      }
-      sql += ` ORDER BY p.payment_date ASC, p.id DESC`;
-
-      const [rows] = await pool.query(sql, params);
-      records = rows;
-    } else {
-      records = mockDB.parRecords.filter(r => r.status === 'Open' && r.payment_date <= checkDate);
-      if (filterBranch && filterBranch.trim() !== '') {
-        const branchCos = mockDB.creditOfficers.filter(c => c.branch_name === filterBranch.trim()).map(c => c.name);
-        records = records.filter(r => branchCos.includes(r.credit_officer));
-      }
-      if (filterCO && filterCO.trim() !== '') {
-        records = records.filter(r => r.credit_officer === filterCO.trim());
-      }
-      records.sort((a, b) => (a.payment_date || '').localeCompare(b.payment_date || '') || b.id - a.id);
-    }
+    const { records, today, checkDate, effectiveBranch } = await fetchTelegramParRecords({
+      filterDate,
+      filterCO,
+      filterBranch: enforcedFilterBranch
+    });
 
     if (!records || records.length === 0) {
       return res.status(400).json({
         success: false,
-        message: `មិនមានអតិថិជនណាដែលដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី ${checkDate} ឡើយ${filterBranch ? ` សម្រាប់សាខា ${filterBranch}` : ''}!`
+        message: `មិនមានអតិថិជនណាដែលដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី ${checkDate} ឡើយ${effectiveBranch ? ` សម្រាប់សាខា ${effectiveBranch}` : ''}!`
       });
     }
 
-    const totalPromised = records.reduce((sum, r) => sum + Number(r.promised_amount || 0), 0);
-
-    const header = `📢 <b>របាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ (PAR)</b>\n` +
-      (filterBranch ? `🏢 សាខា៖ <b>${escapeTgHtml(filterBranch)}</b>\n` : '') +
-      `📅 គិតត្រឹមថ្ងៃ៖ <b>${checkDate}</b>\n` +
-      (filterCO ? `👤 មន្ត្រីឥណទាន៖ <b>${escapeTgHtml(filterCO)}</b>\n` : '') +
-      `👥 ចំនួនអតិថិជនមិនទាន់បង់៖ <b>${records.length} នាក់</b>\n` +
-      `💰 ទឹកប្រាក់សន្យាសរុប៖ <b>៛ ${totalPromised.toLocaleString('en-US')}</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-    const items = records.map((r, idx) => {
-      const pDate = r.payment_date;
-      let lateTag = '';
-      if (pDate < today) {
-        const diffDays = Math.round((new Date(today) - new Date(pDate)) / (1000 * 60 * 60 * 24));
-        lateTag = `⚠️ <b>(ហួស ${diffDays} ថ្ងៃ)</b>`;
-      } else if (pDate === today) {
-        lateTag = `🔔 <b>(ដល់ថ្ងៃណាត់ថ្ងៃនេះ)</b>`;
-      } else {
-        lateTag = `📌 (ជិតដល់ថ្ងៃណាត់)`;
-      }
-
-      const isKHR = (r.currency || 'KHR') === 'KHR';
-      const sym = isKHR ? '៛ ' : '$';
-      const pAmtFormatted = r.promised_amount > 0 ? `${sym}${Number(r.promised_amount).toLocaleString('en-US')}` : '-';
-      const payoffFormatted = `${sym}${Number(r.payoff_amount).toLocaleString('en-US')}`;
-
-      return `${idx + 1}️⃣ <b>${escapeTgHtml(r.customer_name)}</b> (កូដ: <code>${escapeTgHtml(r.loan_code)}</code>)\n` +
-        `   • ភូមិ៖ ${escapeTgHtml(r.village || '-')}\n` +
-        `   • មន្ត្រីទទួលបន្ទុក៖ <b>${escapeTgHtml(r.credit_officer)}</b>\n` +
-        (r.customer_phone ? `   • ទូរស័ព្ទ៖ <code>${escapeTgHtml(r.customer_phone)}</code>\n` : '') +
-        `   • ថ្ងៃណាត់បង់៖ <b>${pDate}</b> ${lateTag}\n` +
-        `   • ចំនួនទឹកប្រាក់សន្យា៖ <b>${pAmtFormatted}</b>\n` +
-        `   • ប្រាក់ដើមនៅជំពាក់៖ ${payoffFormatted}\n` +
-        `   • ដំណោះស្រាយ៖ <i>${escapeTgHtml(r.solution || '-')}</i>\n`;
+    const displayBranch = effectiveBranch || 'ទូទាំងស្ថាប័ន';
+    const officerPdfs = await generateParReportPdfsByCO({
+      records,
+      checkDate,
+      today,
+      filterBranch: displayBranch
     });
 
-    const footer = `\n━━━━━━━━━━━━━━━━━━━━\n` +
-      `⚠️ <i>សូមមន្ត្រីឥណទានទទួលបន្ទុក មេត្តាជួយចុះជួប និងតាមដានការប្រមូលបំណុលឱ្យបានទាន់ពេលវេលា។ សូមអរគុណ!</i>`;
+    const sentFiles = [];
+    for (let i = 0; i < officerPdfs.length; i++) {
+      const item = officerPdfs[i];
+      const caption =
+        `📄 <b>របាយការណ៍ PAR — មន្ត្រីឥណទាន៖ ${escapeTgHtml(item.creditOfficer)}</b>\n` +
+        `🏢 សាខា៖ <b>${escapeTgHtml(item.branchLabel)}</b>\n` +
+        `📅 គិតត្រឹមថ្ងៃ៖ <b>${escapeTgHtml(checkDate)}</b>\n` +
+        `👥 ចំនួនអតិថិជន៖ <b>${item.count} នាក់</b>\n` +
+        `💰 ប្រាក់សន្យាបង់សរុប៖ <b>${escapeTgHtml(item.totalPromisedFormatted)}</b>\n\n` +
+        `📎 <i>សូមពិនិត្យតារាងលម្អិតក្នុងឯកសារ PDF ខាងលើ ដើម្បីតាមដានបំណុលឱ្យបានទាន់ពេលវេលា។</i>`;
 
-    const messages = [];
-    let currentMsg = header;
-    for (const item of items) {
-      if ((currentMsg + item + footer).length > 3800) {
-        messages.push(currentMsg);
-        currentMsg = `(ត)... \n━━━━━━━━━━━━━━━━━━━━\n\n` + item;
-      } else {
-        currentMsg += item + `\n`;
-      }
-    }
-    currentMsg += footer;
-    messages.push(currentMsg);
+      const formData = new FormData();
+      formData.append('chat_id', targetChatId);
+      formData.append('caption', caption);
+      formData.append('parse_mode', 'HTML');
+      formData.append('document', new Blob([item.pdfBuffer], { type: 'application/pdf' }), item.filename);
 
-    for (const msg of messages) {
-      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: targetChatId,
-          text: msg,
-          parse_mode: 'HTML'
-        })
+        body: formData
       });
 
       const tgData = await tgRes.json();
       if (!tgData.ok) {
-        throw new Error(tgData.description || 'Failed to send Telegram message');
+        throw new Error(
+          `មិនអាចផ្ញើឯកសារ "${item.filename}" បានទេ៖ ${tgData.description || 'Failed to send Telegram PDF document'}`
+        );
+      }
+
+      sentFiles.push({
+        creditOfficer: item.creditOfficer,
+        filename: item.filename,
+        telegramFileName: tgData.result?.document?.file_name || item.filename,
+        count: item.count
+      });
+
+      if (i < officerPdfs.length - 1) {
+        await new Promise(resolve => setTimeout(resolve, 250));
       }
     }
 
     return res.json({
       success: true,
       count: records.length,
-      message: `បានផ្ញើរបាយការណ៍អតិថិជន ${records.length} នាក់ ទៅកាន់ Telegram Group ដោយជោគជ័យ!`
+      fileCount: sentFiles.length,
+      files: sentFiles,
+      format: 'pdf',
+      message: `បានផ្ញើរបាយការណ៍ PDF ចំនួន ${sentFiles.length} ឯកសារ (បំបែកតាមមន្ត្រីឥណទាន) សរុបអតិថិជន ${records.length} នាក់ ទៅកាន់ Telegram ដោយជោគជ័យ!`
     });
   } catch (err) {
-    console.error('Error sending Telegram report:', err);
+    console.error('Error sending Telegram PDF report:', err);
     return res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -1600,21 +2057,47 @@ router.post('/telegram/send-report', async (req, res) => {
 // -------------------------------------------------------------
 router.post('/loans', async (req, res) => {
   try {
-    const { loanCode, village, customerName, productType, principal, daysLate, dueDate, timesLate, payoffAmount } = req.body;
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
+
+    const { loanCode, village, customerName, productType, principal, daysLate, dueDate, timesLate, payoffAmount, branchName } = req.body;
 
     if (!loanCode || !village || !customerName) {
       return res.status(400).json({ success: false, message: 'សូមបំពេញព័ត៌មានចាំបាច់ (Missing required fields)' });
     }
 
+    const requestedBranch = branchName ? String(branchName).trim() : '';
+    if (scopedBranch && requestedBranch && !isGlobalBranchValue(requestedBranch) && requestedBranch !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ Admin សាខា "${scopedBranch}" មិនអាចបញ្ចូលកម្ចីសម្រាប់សាខា "${requestedBranch}" បានទេ!`
+      });
+    }
+
+    const finalBranchName = scopedBranch || (!isGlobalBranchValue(requestedBranch) ? requestedBranch : null);
+
     if (isLiveDB()) {
       const pool = getPool();
+      if (scopedBranch) {
+        const [[existingLoan]] = await pool.query('SELECT branch_name FROM loans WHERE loan_code = ? LIMIT 1', [loanCode]);
+        const existingBranch = existingLoan && existingLoan.branch_name ? String(existingLoan.branch_name).trim() : '';
+        if (existingBranch && existingBranch !== scopedBranch) {
+          return res.status(403).json({
+            success: false,
+            message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លេខកូដកម្ចី ${loanCode} ជារបស់សាខា "${existingBranch}" មិនអាចកែប្រែបានទេ!`
+          });
+        }
+      }
+
       await pool.query(`
         INSERT INTO loans 
-        (loan_code, village, customer_name, product_type, principal_amount, days_late, due_date, times_late, payoff_amount, is_reported)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        (loan_code, village, branch_name, customer_name, product_type, principal_amount, days_late, due_date, times_late, payoff_amount, is_reported)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
         ON DUPLICATE KEY UPDATE 
           customer_name = VALUES(customer_name),
           village = VALUES(village),
+          branch_name = COALESCE(VALUES(branch_name), branch_name),
           product_type = VALUES(product_type),
           principal_amount = VALUES(principal_amount),
           days_late = VALUES(days_late),
@@ -1622,17 +2105,28 @@ router.post('/loans', async (req, res) => {
           times_late = VALUES(times_late),
           payoff_amount = VALUES(payoff_amount),
           is_reported = 0
-      `, [loanCode, village, customerName, productType || '', principal || 0, daysLate || 0, dueDate || null, timesLate || '', payoffAmount || 0]);
+      `, [loanCode, village, finalBranchName, customerName, productType || '', principal || 0, daysLate || 0, dueDate || null, timesLate || '', payoffAmount || 0]);
 
       return res.json({ success: true, message: 'បានបញ្ចូលទិន្នន័យកម្ចីជោគជ័យ (Loan added successfully)' });
     }
 
     // Mock
     const existingIndex = mockDB.loans.findIndex(l => l.loan_code === loanCode);
+    if (scopedBranch && existingIndex >= 0) {
+      const existingBranch = (mockDB.loans[existingIndex].branch_name || '').trim();
+      if (existingBranch && existingBranch !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លេខកូដកម្ចី ${loanCode} ជារបស់សាខា "${existingBranch}" មិនអាចកែប្រែបានទេ!`
+        });
+      }
+    }
+
     const newRecord = {
       id: existingIndex >= 0 ? mockDB.loans[existingIndex].id : mockDB.loans.length + 1,
       loan_code: loanCode,
       village,
+      branch_name: finalBranchName || (existingIndex >= 0 ? (mockDB.loans[existingIndex].branch_name || '') : ''),
       customer_name: customerName,
       product_type: productType || '',
       principal_amount: parseFloat(principal) || 0,
@@ -1746,6 +2240,15 @@ function normalizeProductType(val) {
 // -------------------------------------------------------------
 router.post('/import/loans', upload.single('file'), async (req, res) => {
   try {
+    const authUser = await resolveVerifiedAuthUser(req);
+    if (!authUser || (authUser.role !== 'Admin' && authUser.role !== 'អ្នកគ្រប់គ្រងទូទៅ')) {
+      return res.status(403).json({
+        success: false,
+        message: 'សិទ្ធិមិនគ្រប់គ្រាន់៖ មានតែ Admin ឬ អ្នកគ្រប់គ្រងទូទៅ ប៉ុណ្ណោះដែលអាចនាំចូលទិន្នន័យកម្ចីបាន!'
+      });
+    }
+    const scopedBranch = getScopedBranch(authUser);
+
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'សូមជ្រើសរើសឯកសារ Excel (Please select an Excel file)' });
     }
@@ -1830,7 +2333,46 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
       ? String(req.body.branchName).trim()
       : null;
 
-    if (explicitBranch) {
+    if (scopedBranch) {
+      if (explicitBranch && !isGlobalBranchValue(explicitBranch) && explicitBranch !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លោកអ្នកមានសិទ្ធិនាំចូលទិន្នន័យសម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ មិនអាចនាំចូលសម្រាប់សាខា "${explicitBranch}" បានទេ!`
+        });
+      }
+
+      // Check whether the uploaded Excel file contains rows belonging to another branch
+      const foreignBranches = new Set();
+      validRows.forEach(row => {
+        const rowBranch = row.branch_name ? String(row.branch_name).trim() : '';
+        if (rowBranch && !isGlobalBranchValue(rowBranch) && rowBranch !== scopedBranch) {
+          foreignBranches.add(rowBranch);
+          return;
+        }
+        if (row.credit_officer) {
+          const rawCo = String(row.credit_officer).trim();
+          const coBranch = officerToBranch[normalizeKhmer(rawCo)] || officerToBranch[rawCo] || '';
+          if (coBranch && !isGlobalBranchValue(coBranch) && coBranch !== scopedBranch) {
+            foreignBranches.add(coBranch);
+            return;
+          }
+        }
+        const code = String(row.loan_code || row.code || '').trim().toUpperCase();
+        const pfxMatch = code.match(/^([A-Z0-9]+)[-_]/);
+        if (pfxMatch && pfxMatch[1] && BRANCH_PREFIX_MAP[pfxMatch[1]] && BRANCH_PREFIX_MAP[pfxMatch[1]] !== scopedBranch) {
+          foreignBranches.add(BRANCH_PREFIX_MAP[pfxMatch[1]]);
+        }
+      });
+
+      if (foreignBranches.size > 0) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ ឯកសារ Excel នេះមានទិន្នន័យរបស់សាខាផ្សេង (${[...foreignBranches].join(', ')})! លោកអ្នកមានសិទ្ធិនាំចូលសម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+        });
+      }
+
+      autoDetectedBranchesSet.add(scopedBranch);
+    } else if (explicitBranch) {
       autoDetectedBranchesSet.add(explicitBranch);
     } else {
       // 2. Check if row itself contains branch_name
@@ -1912,8 +2454,8 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
       }
     }
 
-    const detectedBranches = [...autoDetectedBranchesSet];
-    const targetBranch = explicitBranch || (detectedBranches.length > 0 ? detectedBranches[0] : null);
+    const detectedBranches = scopedBranch ? [scopedBranch] : [...autoDetectedBranchesSet];
+    const targetBranch = scopedBranch || explicitBranch || (detectedBranches.length > 0 ? detectedBranches[0] : null);
 
     if (isLiveDB()) {
       const pool = getPool();
@@ -1922,7 +2464,27 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
       try {
         await connection.beginTransaction();
 
-        // If clearOld requested: delete existing loans and par records for target branch(es) ONLY
+        // Guard: Branch-scoped user cannot overwrite loan_codes belonging to another branch
+        if (scopedBranch) {
+          const incomingCodes = [...new Set(validRows.map(r => String(r.loan_code || r.code).trim()).filter(Boolean))];
+          if (incomingCodes.length > 0) {
+            const [conflictRows] = await connection.query(
+              `SELECT loan_code, branch_name FROM loans WHERE loan_code IN (?) AND branch_name IS NOT NULL AND TRIM(branch_name) != '' AND TRIM(branch_name) != ? LIMIT 5`,
+              [incomingCodes, scopedBranch]
+            );
+            if (conflictRows.length > 0) {
+              const conflictBranches = [...new Set(conflictRows.map(r => r.branch_name.trim()))].join(', ');
+              await connection.rollback();
+              connection.release();
+              return res.status(403).json({
+                success: false,
+                message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លេខកូដកម្ចីមួយចំនួនក្នុងឯកសារនេះជារបស់សាខាផ្សេង (${conflictBranches})! លោកអ្នកមានសិទ្ធិសម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+              });
+            }
+          }
+        }
+
+        // If clearOld requested: delete existing loans for target branch(es) ONLY
         if (clearOld) {
           if (detectedBranches.length === 0) {
             // Safety guard: cannot determine branch to clear! Refuse blind delete to protect other branches!
@@ -1939,8 +2501,8 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
             // Delete loans for this branch ONLY (PAR reports history is strictly preserved!)
             await connection.query(`
               DELETE FROM loans 
-              WHERE branch_name = ? 
-                 OR credit_officer IN (SELECT name FROM credit_officers WHERE branch_name = ?);
+              WHERE TRIM(branch_name) = ? 
+                 OR ((branch_name IS NULL OR TRIM(branch_name) = '') AND credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?));
             `, [b, b]);
           }
         }
@@ -1957,7 +2519,8 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
           const pfxMatch = loanCode.toUpperCase().match(/^([A-Z0-9]+)[-_]/);
           const branchByPfx = pfxMatch && pfxMatch[1] ? BRANCH_PREFIX_MAP[pfxMatch[1]] : null;
 
-          const assignedBranch = (row.branch_name ? String(row.branch_name).trim() : '')
+          const assignedBranch = scopedBranch
+            || (row.branch_name ? String(row.branch_name).trim() : '')
             || (coName ? (officerToBranch[normalizeKhmer(coName)] || officerToBranch[coName]) : '')
             || branchByPfx
             || targetBranch
@@ -2055,12 +2618,22 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
           `, [v]);
         }
 
-        // Cross-check sync with par_records so resolved loans don't reset to pending
-        await connection.query(`
-          UPDATE loans l 
-          INNER JOIN par_records p ON l.loan_code = p.loan_code 
-          SET l.is_reported = 1, l.last_reported_date = p.report_date
-        `);
+        // Cross-check sync with par_records so ONLY currently Open PAR loans stay marked reported
+        // Loans whose previous report was Closed remain is_reported = 0 so they must be reported again
+        if (scopedBranch) {
+          await connection.query(`
+            UPDATE loans l 
+            INNER JOIN par_records p ON l.loan_code = p.loan_code AND p.status = 'Open'
+            SET l.is_reported = 1, l.last_reported_date = p.report_date
+            WHERE TRIM(l.branch_name) = ?
+          `, [scopedBranch]);
+        } else {
+          await connection.query(`
+            UPDATE loans l 
+            INNER JOIN par_records p ON l.loan_code = p.loan_code AND p.status = 'Open'
+            SET l.is_reported = 1, l.last_reported_date = p.report_date
+          `);
+        }
 
         await connection.commit();
         connection.release();
@@ -2089,9 +2662,23 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
     }
 
     // Mock Mode
+    if (scopedBranch) {
+      const incomingCodesSet = new Set(validRows.map(r => String(r.loan_code || r.code).trim()).filter(Boolean));
+      const conflictLoans = mockDB.loans.filter(
+        l => incomingCodesSet.has(l.loan_code) && l.branch_name && l.branch_name.trim() !== scopedBranch
+      );
+      if (conflictLoans.length > 0) {
+        const conflictBranches = [...new Set(conflictLoans.map(l => l.branch_name.trim()))].join(', ');
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ លេខកូដកម្ចីមួយចំនួនក្នុងឯកសារនេះជារបស់សាខាផ្សេង (${conflictBranches})! លោកអ្នកមានសិទ្ធិសម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+        });
+      }
+    }
+
     if (clearOld) {
       if (detectedBranches.length > 0) {
-        mockDB.loans = mockDB.loans.filter(l => !detectedBranches.includes(l.branch_name));
+        mockDB.loans = mockDB.loans.filter(l => !detectedBranches.includes((l.branch_name || '').trim()));
       } else {
         return res.status(400).json({
           success: false,
@@ -2107,7 +2694,8 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
       const coName = row.credit_officer ? String(row.credit_officer).trim() : '';
       const pfxMatch = loanCode.toUpperCase().match(/^([A-Z0-9]+)[-_]/);
       const branchByPfx = pfxMatch && pfxMatch[1] ? BRANCH_PREFIX_MAP[pfxMatch[1]] : null;
-      const assignedBranch = (row.branch_name ? String(row.branch_name).trim() : '')
+      const assignedBranch = scopedBranch
+        || (row.branch_name ? String(row.branch_name).trim() : '')
         || (coName ? (officerToBranch[normalizeKhmer(coName)] || officerToBranch[coName]) : '')
         || branchByPfx
         || targetBranch
@@ -2173,7 +2761,9 @@ router.post('/import/loans', upload.single('file'), async (req, res) => {
 // -------------------------------------------------------------
 router.post('/import/staff', upload.single('file'), async (req, res) => {
   try {
-    if (!requireAdminAuth(req, res)) return;
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
 
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'សូមជ្រើសរើសឯកសារ Excel បុគ្គលិក' });
@@ -2194,6 +2784,23 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
       });
     }
 
+    // Branch Admin guard: reject any row targeting a different branch (or global scope)
+    if (scopedBranch) {
+      const foreignBranches = new Set();
+      validRows.forEach(row => {
+        const rowBranch = row.branch_name ? String(row.branch_name).trim() : '';
+        if (rowBranch && rowBranch !== scopedBranch) {
+          foreignBranches.add(rowBranch);
+        }
+      });
+      if (foreignBranches.size > 0) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ Admin សាខា "${scopedBranch}" មិនអាចនាំចូលបុគ្គលិករបស់សាខាផ្សេង (${[...foreignBranches].join(', ')}) បានទេ!`
+        });
+      }
+    }
+
     if (isLiveDB()) {
       const pool = getPool();
       const connection = await pool.getConnection();
@@ -2201,9 +2808,39 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
       try {
         await connection.beginTransaction();
 
+        const [preExistingRows] = await connection.query('SELECT id, name, branch_name, staff_code, passcode FROM credit_officers');
+        const preExistingByName = new Map(preExistingRows.map(r => [String(r.name).trim().toLowerCase(), r]));
+
+        if (scopedBranch) {
+          const conflictingNames = [];
+          for (const row of validRows) {
+            const nm = String(row.name).trim();
+            const existing = preExistingByName.get(nm.toLowerCase());
+            if (existing && String(existing.branch_name || '').trim() !== scopedBranch) {
+              conflictingNames.push(`${nm} (${existing.branch_name || 'ទូទាំងស្ថាប័ន'})`);
+            }
+          }
+          if (conflictingNames.length > 0) {
+            await connection.rollback();
+            connection.release();
+            return res.status(403).json({
+              success: false,
+              message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ បុគ្គលិកមួយចំនួនជារបស់សាខាផ្សេង (${conflictingNames.slice(0, 3).join(', ')}) មិនអាចកែប្រែបានទេ!`
+            });
+          }
+        }
+
         if (clearOld) {
-          // Preserve Admin accounts so Admin cannot accidentally lock themselves out
-          await connection.query("DELETE FROM credit_officers WHERE LOWER(COALESCE(position, '')) NOT LIKE '%admin%';");
+          if (scopedBranch) {
+            // Branch Admin: ONLY clear non-Admin staff within their own branch
+            await connection.query(
+              "DELETE FROM credit_officers WHERE TRIM(branch_name) = ? AND LOWER(COALESCE(position, '')) NOT LIKE '%admin%';",
+              [scopedBranch]
+            );
+          } else {
+            // Global Admin: Preserve Admin accounts so Admin cannot accidentally lock themselves out
+            await connection.query("DELETE FROM credit_officers WHERE LOWER(COALESCE(position, '')) NOT LIKE '%admin%';");
+          }
         }
 
         const [existingStaffRows] = await connection.query('SELECT id, name, staff_code, passcode FROM credit_officers');
@@ -2214,7 +2851,7 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
         for (const row of validRows) {
           const name = String(row.name).trim();
           const position = row.position ? String(row.position).trim() : 'Credit Officer';
-          const branchName = row.branch_name ? String(row.branch_name).trim() : '';
+          const branchName = scopedBranch || (row.branch_name ? String(row.branch_name).trim() : '');
           const groupChatId = row.group_chat_id ? String(row.group_chat_id).trim() : '';
           const phone = row.phone ? String(row.phone).trim() : '';
           const status = (row.status && row.status.toLowerCase() === 'inactive') ? 'inactive' : 'active';
@@ -2256,7 +2893,7 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
           matchedHeaders: rawRows.matchedHeaders || [],
           unmappedColumns: rawRows.unmappedColumns || [],
           missingHeaders: rawRows.missingHeaders || [],
-          message: `បាននាំចូលបុគ្គលិកចំនួន ${insertedCount} នាក់ជោគជ័យទៅក្នុង TiDB (បង្កើតលេខកូដ និងលេខសំងាត់ស្វ័យប្រវត្តិ)!`
+          message: `បាននាំចូលបុគ្គលិកចំនួន ${insertedCount} នាក់ជោគជ័យ${scopedBranch ? ` សម្រាប់សាខា ${scopedBranch}` : ''}ទៅក្នុង TiDB (បង្កើតលេខកូដ និងលេខសំងាត់ស្វ័យប្រវត្តិ)!`
         });
       } catch (dbErr) {
         await connection.rollback();
@@ -2266,8 +2903,31 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
     }
 
     // Mock Mode
+    if (scopedBranch) {
+      const conflictingNames = [];
+      for (const row of validRows) {
+        const nm = String(row.name).trim();
+        const existing = mockDB.creditOfficers.find(c => c.name.toLowerCase() === nm.toLowerCase());
+        if (existing && String(existing.branch_name || '').trim() !== scopedBranch) {
+          conflictingNames.push(`${nm} (${existing.branch_name || 'ទូទាំងស្ថាប័ន'})`);
+        }
+      }
+      if (conflictingNames.length > 0) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ បុគ្គលិកមួយចំនួនជារបស់សាខាផ្សេង (${conflictingNames.slice(0, 3).join(', ')}) មិនអាចកែប្រែបានទេ!`
+        });
+      }
+    }
+
     if (clearOld) {
-      mockDB.creditOfficers = mockDB.creditOfficers.filter(c => resolveCanonicalRole(c.position) === 'Admin');
+      if (scopedBranch) {
+        mockDB.creditOfficers = mockDB.creditOfficers.filter(
+          c => resolveCanonicalRole(c.position) === 'Admin' || String(c.branch_name || '').trim() !== scopedBranch
+        );
+      } else {
+        mockDB.creditOfficers = mockDB.creditOfficers.filter(c => resolveCanonicalRole(c.position) === 'Admin');
+      }
     }
 
     const usedMockCodes = mockDB.creditOfficers.map(c => c.staff_code).filter(Boolean);
@@ -2275,7 +2935,7 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
     validRows.forEach(row => {
       const name = String(row.name).trim();
       const position = row.position ? String(row.position).trim() : 'Credit Officer';
-      const branchName = row.branch_name ? String(row.branch_name).trim() : '';
+      const branchName = scopedBranch || (row.branch_name ? String(row.branch_name).trim() : '');
       const existingIdx = mockDB.creditOfficers.findIndex(c => c.name === name);
       let staffCode = row.staff_code
         ? String(row.staff_code).trim()
@@ -2315,7 +2975,7 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
       matchedHeaders: rawRows.matchedHeaders || [],
       unmappedColumns: rawRows.unmappedColumns || [],
       missingHeaders: rawRows.missingHeaders || [],
-      message: `បាននាំចូលបុគ្គលិកចំនួន ${mockCount} នាក់ជោគជ័យ!`
+      message: `បាននាំចូលបុគ្គលិកចំនួន ${mockCount} នាក់ជោគជ័យ${scopedBranch ? ` សម្រាប់សាខា ${scopedBranch}` : ''}!`
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -2323,13 +2983,37 @@ router.post('/import/staff', upload.single('file'), async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// GET /api/staff - Fetch All Staff Members
-// Note: staff_code & passcode are ONLY returned to authenticated Admin
+// GET /api/staff - Fetch Staff Members
+// Note:
+// - ?forLogin=1 returns sanitized active staff list (id, name, position, branch_name, status) for Login Modal
+// - Authenticated Branch Admin ONLY receives staff & passcodes for their own branch
+// - Authenticated Global Admin receives all staff & passcodes
+// - Non-Admin callers never receive staff_code or passcode
 // -------------------------------------------------------------
 router.get('/staff', async (req, res) => {
   try {
-    const authUser = extractAuthUser(req);
+    const forLogin = req.query.forLogin === '1' || req.query.forLogin === 'true';
+
+    if (forLogin) {
+      if (isLiveDB()) {
+        const pool = getPool();
+        const [rows] = await pool.query(`
+          SELECT id, name, position, branch_name, status
+          FROM credit_officers
+          WHERE status = 'active' OR status IS NULL
+          ORDER BY id ASC
+        `);
+        return res.json({ success: true, isAdminView: false, data: rows });
+      }
+      const loginData = mockDB.creditOfficers
+        .filter(r => !r.status || r.status === 'active')
+        .map(({ id, name, position, branch_name, status }) => ({ id, name, position, branch_name, status }));
+      return res.json({ success: true, isAdminView: false, data: loginData });
+    }
+
+    const authUser = await resolveVerifiedAuthUser(req);
     const isAdmin = !!(authUser && authUser.role === 'Admin');
+    const scopedBranch = getScopedBranch(authUser);
 
     if (isLiveDB()) {
       const pool = getPool();
@@ -2337,16 +3021,26 @@ router.get('/staff', async (req, res) => {
         ? 'id, staff_code, name, position, branch_name, passcode, group_chat_id, phone, status, created_at'
         : 'id, name, position, branch_name, group_chat_id, phone, status, created_at';
       const orderBy = isAdmin ? 'ORDER BY staff_code ASC, id ASC' : 'ORDER BY id ASC';
+      const params = [];
+      let whereClause = '';
+      if (scopedBranch) {
+        whereClause = 'WHERE TRIM(branch_name) = ?';
+        params.push(scopedBranch);
+      }
       const [rows] = await pool.query(`
         SELECT ${selectCols}
         FROM credit_officers 
+        ${whereClause}
         ${orderBy}
-      `);
-      return res.json({ success: true, isAdminView: isAdmin, data: rows });
+      `, params);
+      return res.json({ success: true, isAdminView: isAdmin, scopedBranch, data: rows });
     }
 
-    const safeData = mockDB.creditOfficers.map(row => sanitizeStaffRow(row, isAdmin));
-    return res.json({ success: true, isAdminView: isAdmin, data: safeData });
+    const filteredMock = scopedBranch
+      ? mockDB.creditOfficers.filter(row => String(row.branch_name || '').trim() === scopedBranch)
+      : mockDB.creditOfficers;
+    const safeData = filteredMock.map(row => sanitizeStaffRow(row, isAdmin));
+    return res.json({ success: true, isAdminView: isAdmin, scopedBranch, data: safeData });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -2357,24 +3051,33 @@ router.get('/staff', async (req, res) => {
 // -------------------------------------------------------------
 router.post('/staff/sync-from-loans', async (req, res) => {
   try {
-    if (!requireAdminAuth(req, res)) return;
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
     const defaultChatId = process.env.TELEGRAM_CHAT_ID || '-1004430749451';
 
     if (isLiveDB()) {
       const pool = getPool();
+      const params = [];
+      let branchFilterSql = '';
+      if (scopedBranch) {
+        branchFilterSql = ' AND TRIM(branch_name) = ?';
+        params.push(scopedBranch);
+      }
       const [officers] = await pool.query(`
         SELECT DISTINCT credit_officer, MAX(branch_name) AS branch_name
         FROM loans 
         WHERE credit_officer IS NOT NULL AND TRIM(credit_officer) != ''
+        ${branchFilterSql}
         GROUP BY credit_officer
-      `);
+      `, params);
       const [existingCodesRows] = await pool.query('SELECT staff_code FROM credit_officers WHERE staff_code IS NOT NULL');
       const usedCodes = existingCodesRows.map(r => r.staff_code).filter(Boolean);
 
       let addedCount = 0;
       for (const row of officers) {
         const name = String(row.credit_officer).trim();
-        const branchName = (row.branch_name && String(row.branch_name).trim()) || 'អង្គរជ័យ';
+        const branchName = scopedBranch || (row.branch_name && String(row.branch_name).trim()) || 'អង្គរជ័យ';
         const [existing] = await pool.query('SELECT id FROM credit_officers WHERE name = ?', [name]);
         if (existing.length === 0) {
           const staffCode = generateNextStaffCode(usedCodes);
@@ -2392,20 +3095,23 @@ router.post('/staff/sync-from-loans', async (req, res) => {
         success: true,
         addedCount,
         message: addedCount > 0 
-          ? `បានទាញ និងបញ្ចូលមន្ត្រីឥណទានថ្មីចំនួន ${addedCount} នាក់ ពីទិន្នន័យកម្ចី!`
+          ? `បានទាញ និងបញ្ចូលមន្ត្រីឥណទានថ្មីចំនួន ${addedCount} នាក់ ពីទិន្នន័យកម្ចី${scopedBranch ? ` (សាខា ${scopedBranch})` : ''}!`
           : 'មន្ត្រីឥណទានទាំងអស់មានស្រាប់ក្នុងបញ្ជីរួចរាល់ហើយ!'
       });
     }
 
     // Mock Mode
-    const officerNames = [...new Set(mockDB.loans.map(l => l.credit_officer).filter(Boolean))];
+    const targetLoans = scopedBranch
+      ? mockDB.loans.filter(l => String(l.branch_name || '').trim() === scopedBranch)
+      : mockDB.loans;
+    const officerNames = [...new Set(targetLoans.map(l => l.credit_officer).filter(Boolean))];
     const usedMockCodes = mockDB.creditOfficers.map(c => c.staff_code).filter(Boolean);
     let addedCount = 0;
     officerNames.forEach(name => {
       if (!mockDB.creditOfficers.some(c => c.name === name)) {
         const staffCode = generateNextStaffCode(usedMockCodes);
         usedMockCodes.push(staffCode);
-        const branchName = 'អង្គរជ័យ';
+        const branchName = scopedBranch || 'អង្គរជ័យ';
         mockDB.creditOfficers.push({
           id: Date.now() + Math.random(),
           staff_code: staffCode,
@@ -2425,7 +3131,7 @@ router.post('/staff/sync-from-loans', async (req, res) => {
       success: true,
       addedCount,
       message: addedCount > 0 
-        ? `បានទាញ និងបញ្ចូលមន្ត្រីឥណទានថ្មីចំនួន ${addedCount} នាក់ ពីទិន្នន័យកម្ចី!`
+        ? `បានទាញ និងបញ្ចូលមន្ត្រីឥណទានថ្មីចំនួន ${addedCount} នាក់ ពីទិន្នន័យកម្ចី${scopedBranch ? ` (សាខា ${scopedBranch})` : ''}!`
         : 'មន្ត្រីឥណទានទាំងអស់មានស្រាប់ក្នុងបញ្ជីរួចរាល់ហើយ!'
     });
   } catch (err) {
@@ -2438,7 +3144,9 @@ router.post('/staff/sync-from-loans', async (req, res) => {
 // -------------------------------------------------------------
 router.post('/staff', async (req, res) => {
   try {
-    if (!requireAdminAuth(req, res)) return;
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
     const { id, staffCode, name, position, branchName, passcode, groupChatId, phone } = req.body;
 
     if (!name || String(name).trim() === '') {
@@ -2450,7 +3158,16 @@ router.post('/staff', async (req, res) => {
 
     const trimmedName = String(name).trim();
     const pos = position && String(position).trim() !== '' ? String(position).trim() : 'Credit Officer';
-    const branch = branchName ? String(branchName).trim() : '';
+    const rawBranch = branchName ? String(branchName).trim() : '';
+
+    if (scopedBranch && rawBranch && rawBranch !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ Admin សាខា "${scopedBranch}" អាចបន្ថែម ឬកែប្រែបុគ្គលិកសម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ!`
+      });
+    }
+
+    const branch = scopedBranch || rawBranch;
     const chatId = groupChatId ? String(groupChatId).trim() : '';
     const ph = phone ? String(phone).trim() : '';
     let finalCode = staffCode ? String(staffCode).trim() : '';
@@ -2459,8 +3176,28 @@ router.post('/staff', async (req, res) => {
       const pool = getPool();
 
       if (id) {
+        const [curRows] = await pool.query('SELECT id, staff_code, branch_name FROM credit_officers WHERE id = ? LIMIT 1', [id]);
+        if (curRows.length === 0) {
+          return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+        }
+        if (scopedBranch && String(curRows[0].branch_name || '').trim() !== scopedBranch) {
+          return res.status(403).json({
+            success: false,
+            message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចកែប្រែព័ត៌មានបុគ្គលិករបស់សាខាផ្សេង (${curRows[0].branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+          });
+        }
+
+        if (scopedBranch) {
+          const [dupRows] = await pool.query('SELECT id, branch_name FROM credit_officers WHERE name = ? AND id != ? LIMIT 1', [trimmedName, id]);
+          if (dupRows.length > 0) {
+            return res.status(403).json({
+              success: false,
+              message: `ឈ្មោះបុគ្គលិក "${trimmedName}" មាននៅក្នុងប្រព័ន្ធរួចហើយ!`
+            });
+          }
+        }
+
         if (!finalCode) {
-          const [curRows] = await pool.query('SELECT staff_code FROM credit_officers WHERE id = ? LIMIT 1', [id]);
           finalCode = curRows[0]?.staff_code || '';
         }
         if (!finalCode) {
@@ -2486,8 +3223,15 @@ router.post('/staff', async (req, res) => {
         });
       }
 
+      const [existingByName] = await pool.query('SELECT id, staff_code, branch_name FROM credit_officers WHERE name = ? LIMIT 1', [trimmedName]);
+      if (scopedBranch && existingByName.length > 0 && String(existingByName[0].branch_name || '').trim() !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ បុគ្គលិក "${trimmedName}" ស្ថិតក្រោមសាខាផ្សេង (${existingByName[0].branch_name || 'ទូទាំងស្ថាប័ន'}) មិនអាចកែប្រែបានទេ!`
+        });
+      }
+
       if (!finalCode) {
-        const [existingByName] = await pool.query('SELECT staff_code FROM credit_officers WHERE name = ? LIMIT 1', [trimmedName]);
         finalCode = existingByName[0]?.staff_code || '';
       }
       if (!finalCode) {
@@ -2525,24 +3269,31 @@ router.post('/staff', async (req, res) => {
     const existingMockCodes = mockDB.creditOfficers.map(c => c.staff_code).filter(Boolean);
     if (id) {
       const idx = mockDB.creditOfficers.findIndex(c => String(c.id) === String(id));
-      if (!finalCode && idx >= 0) finalCode = mockDB.creditOfficers[idx].staff_code || '';
+      if (idx < 0) {
+        return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+      }
+      if (scopedBranch && String(mockDB.creditOfficers[idx].branch_name || '').trim() !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចកែប្រែព័ត៌មានបុគ្គលិករបស់សាខាផ្សេង (${mockDB.creditOfficers[idx].branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+        });
+      }
+      if (!finalCode) finalCode = mockDB.creditOfficers[idx].staff_code || '';
       if (!finalCode) finalCode = generateNextStaffCode(existingMockCodes);
       const finalPasscode = (passcode && String(passcode).trim() !== '')
         ? String(passcode).trim()
         : buildStaffPasscode(branch, finalCode, pos);
-      if (idx >= 0) {
-        mockDB.creditOfficers[idx] = {
-          ...mockDB.creditOfficers[idx],
-          staff_code: finalCode,
-          name: trimmedName,
-          position: pos,
-          branch_name: branch,
-          passcode: finalPasscode,
-          group_chat_id: chatId,
-          phone: ph,
-          status: 'active'
-        };
-      }
+      mockDB.creditOfficers[idx] = {
+        ...mockDB.creditOfficers[idx],
+        staff_code: finalCode,
+        name: trimmedName,
+        position: pos,
+        branch_name: branch,
+        passcode: finalPasscode,
+        group_chat_id: chatId,
+        phone: ph,
+        status: 'active'
+      };
       return res.json({
         success: true,
         staff_code: finalCode,
@@ -2552,6 +3303,12 @@ router.post('/staff', async (req, res) => {
     }
 
     const existingIdx = mockDB.creditOfficers.findIndex(c => c.name.toLowerCase() === trimmedName.toLowerCase());
+    if (scopedBranch && existingIdx >= 0 && String(mockDB.creditOfficers[existingIdx].branch_name || '').trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ បុគ្គលិក "${trimmedName}" ស្ថិតក្រោមសាខាផ្សេង (${mockDB.creditOfficers[existingIdx].branch_name || 'ទូទាំងស្ថាប័ន'}) មិនអាចកែប្រែបានទេ!`
+      });
+    }
     if (!finalCode && existingIdx >= 0) finalCode = mockDB.creditOfficers[existingIdx].staff_code || '';
     if (!finalCode) finalCode = generateNextStaffCode(existingMockCodes);
     const finalPasscode = (passcode && String(passcode).trim() !== '')
@@ -2594,7 +3351,9 @@ router.post('/staff', async (req, res) => {
 // PUT /api/staff/:id - Update Staff Member
 // -------------------------------------------------------------
 router.put('/staff/:id', async (req, res) => {
-  if (!requireAdminAuth(req, res)) return;
+  const authUser = await requireAdminAuth(req, res);
+  if (!authUser) return;
+  const scopedBranch = getScopedBranch(authUser);
   req.body.id = req.params.id;
   try {
     const { id, staffCode, name, position, branchName, passcode, groupChatId, phone } = req.body;
@@ -2608,15 +3367,33 @@ router.put('/staff/:id', async (req, res) => {
 
     const trimmedName = String(name).trim();
     const pos = position && String(position).trim() !== '' ? String(position).trim() : 'Credit Officer';
-    const branch = branchName ? String(branchName).trim() : '';
+    const rawBranch = branchName ? String(branchName).trim() : '';
+
+    if (scopedBranch && rawBranch && rawBranch !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ Admin សាខា "${scopedBranch}" មិនអាចប្តូរសាខាបុគ្គលិកទៅសាខាផ្សេង (${rawBranch}) បានទេ!`
+      });
+    }
+
+    const branch = scopedBranch || rawBranch;
     const chatId = groupChatId ? String(groupChatId).trim() : '';
     const ph = phone ? String(phone).trim() : '';
     let finalCode = staffCode ? String(staffCode).trim() : '';
 
     if (isLiveDB()) {
       const pool = getPool();
+      const [curRows] = await pool.query('SELECT id, staff_code, branch_name FROM credit_officers WHERE id = ? LIMIT 1', [id]);
+      if (curRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+      }
+      if (scopedBranch && String(curRows[0].branch_name || '').trim() !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចកែប្រែព័ត៌មានបុគ្គលិករបស់សាខាផ្សេង (${curRows[0].branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+        });
+      }
       if (!finalCode) {
-        const [curRows] = await pool.query('SELECT staff_code FROM credit_officers WHERE id = ? LIMIT 1', [id]);
         finalCode = curRows[0]?.staff_code || '';
       }
       if (!finalCode) {
@@ -2643,25 +3420,32 @@ router.put('/staff/:id', async (req, res) => {
 
     // Mock Mode
     const idx = mockDB.creditOfficers.findIndex(c => String(c.id) === String(id));
-    if (!finalCode && idx >= 0) finalCode = mockDB.creditOfficers[idx].staff_code || '';
+    if (idx < 0) {
+      return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+    }
+    if (scopedBranch && String(mockDB.creditOfficers[idx].branch_name || '').trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចកែប្រែព័ត៌មានបុគ្គលិករបស់សាខាផ្សេង (${mockDB.creditOfficers[idx].branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+      });
+    }
+    if (!finalCode) finalCode = mockDB.creditOfficers[idx].staff_code || '';
     if (!finalCode) finalCode = generateNextStaffCode(mockDB.creditOfficers.map(c => c.staff_code).filter(Boolean));
     const finalPasscode = (passcode && String(passcode).trim() !== '')
       ? String(passcode).trim()
       : buildStaffPasscode(branch, finalCode, pos);
 
-    if (idx >= 0) {
-      mockDB.creditOfficers[idx] = {
-        ...mockDB.creditOfficers[idx],
-        staff_code: finalCode,
-        name: trimmedName,
-        position: pos,
-        branch_name: branch,
-        passcode: finalPasscode,
-        group_chat_id: chatId,
-        phone: ph,
-        status: 'active'
-      };
-    }
+    mockDB.creditOfficers[idx] = {
+      ...mockDB.creditOfficers[idx],
+      staff_code: finalCode,
+      name: trimmedName,
+      position: pos,
+      branch_name: branch,
+      passcode: finalPasscode,
+      group_chat_id: chatId,
+      phone: ph,
+      status: 'active'
+    };
     return res.json({
       success: true,
       staff_code: finalCode,
@@ -2678,12 +3462,31 @@ router.put('/staff/:id', async (req, res) => {
 // -------------------------------------------------------------
 router.delete('/staff/:id', async (req, res) => {
   try {
-    if (!requireAdminAuth(req, res)) return;
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
     const staffId = req.params.id;
+
+    if (String(staffId) === String(authUser.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'មិនអាចលុបគណនីដែលលោកអ្នកកំពុងប្រើប្រាស់ផ្ទាល់បានទេ!'
+      });
+    }
+
     if (isLiveDB()) {
       const pool = getPool();
-      const [targetRows] = await pool.query('SELECT id, position FROM credit_officers WHERE id = ? LIMIT 1', [staffId]);
-      if (targetRows[0] && resolveCanonicalRole(targetRows[0].position) === 'Admin') {
+      const [targetRows] = await pool.query('SELECT id, position, branch_name FROM credit_officers WHERE id = ? LIMIT 1', [staffId]);
+      if (targetRows.length === 0) {
+        return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+      }
+      if (scopedBranch && String(targetRows[0].branch_name || '').trim() !== scopedBranch) {
+        return res.status(403).json({
+          success: false,
+          message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចលុបបុគ្គលិករបស់សាខាផ្សេង (${targetRows[0].branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+        });
+      }
+      if (resolveCanonicalRole(targetRows[0].position) === 'Admin') {
         const [allRows] = await pool.query('SELECT id, position FROM credit_officers');
         const adminCount = allRows.filter(r => resolveCanonicalRole(r.position) === 'Admin').length;
         if (adminCount <= 1) {
@@ -2698,7 +3501,16 @@ router.delete('/staff/:id', async (req, res) => {
     }
 
     const target = mockDB.creditOfficers.find(c => String(c.id) === String(staffId));
-    if (target && resolveCanonicalRole(target.position) === 'Admin') {
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'រកមិនឃើញបុគ្គលិកនេះទេ!' });
+    }
+    if (scopedBranch && String(target.branch_name || '').trim() !== scopedBranch) {
+      return res.status(403).json({
+        success: false,
+        message: `សិទ្ធិមិនគ្រប់គ្រាន់៖ មិនអាចលុបបុគ្គលិករបស់សាខាផ្សេង (${target.branch_name || 'ទូទាំងស្ថាប័ន'}) បានទេ!`
+      });
+    }
+    if (resolveCanonicalRole(target.position) === 'Admin') {
       const adminCount = mockDB.creditOfficers.filter(c => resolveCanonicalRole(c.position) === 'Admin').length;
       if (adminCount <= 1) {
         return res.status(400).json({
@@ -2716,10 +3528,14 @@ router.delete('/staff/:id', async (req, res) => {
 
 
 // -------------------------------------------------------------
-// POST /api/clear-data - Clear Old Data / Reset System
+// POST /api/clear-data - Clear Old Data / Reset System (Strictly Scoped for Branch Admin)
 // -------------------------------------------------------------
 router.post('/clear-data', async (req, res) => {
   try {
+    const authUser = await requireAdminAuth(req, res);
+    if (!authUser) return;
+    const scopedBranch = getScopedBranch(authUser);
+
     const { scope, confirmText } = req.body;
 
     if (confirmText !== 'CLEAR' && confirmText !== 'CONFIRM') {
@@ -2731,9 +3547,27 @@ router.post('/clear-data', async (req, res) => {
 
     if (isLiveDB()) {
       const pool = getPool();
+      const deleteBranchParSql = `
+        DELETE FROM par_records
+        WHERE TRIM(branch_name) = ?
+           OR ((branch_name IS NULL OR TRIM(branch_name) = '') AND loan_code IN (SELECT loan_code FROM loans WHERE TRIM(branch_name) = ?))
+           OR ((branch_name IS NULL OR TRIM(branch_name) = '') AND credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?))
+      `;
+      const deleteBranchLoansSql = `
+        DELETE FROM loans
+        WHERE TRIM(branch_name) = ?
+           OR ((branch_name IS NULL OR TRIM(branch_name) = '') AND credit_officer IN (SELECT name FROM credit_officers WHERE TRIM(branch_name) = ?))
+      `;
 
       if (scope === 'par_records') {
-        // Clear follow-up actions and reset loan status
+        if (scopedBranch) {
+          await pool.query(deleteBranchParSql, [scopedBranch, scopedBranch, scopedBranch]);
+          await pool.query('UPDATE loans SET is_reported = 0 WHERE TRIM(branch_name) = ?;', [scopedBranch]);
+          return res.json({
+            success: true,
+            message: `បានសម្អាតប្រវត្តិដំណោះស្រាយ PAR សម្រាប់តែសាខា "${scopedBranch}" ជោគជ័យ (រក្សាទុកសាខាផ្សេងដដែល)!`
+          });
+        }
         await pool.query('DELETE FROM par_records;');
         await pool.query('UPDATE loans SET is_reported = 0;');
         return res.json({
@@ -2743,7 +3577,14 @@ router.post('/clear-data', async (req, res) => {
       }
 
       if (scope === 'loans') {
-        // Clear loans and par records
+        if (scopedBranch) {
+          await pool.query(deleteBranchParSql, [scopedBranch, scopedBranch, scopedBranch]);
+          await pool.query(deleteBranchLoansSql, [scopedBranch, scopedBranch]);
+          return res.json({
+            success: true,
+            message: `បានសម្អាតទិន្នន័យកម្ចីយឺតយ៉ាវ (Loans) សម្រាប់តែសាខា "${scopedBranch}" ជោគជ័យ (រក្សាទុកសាខាផ្សេងដដែល)!`
+          });
+        }
         await pool.query('DELETE FROM par_records;');
         await pool.query('DELETE FROM loans;');
         return res.json({
@@ -2753,7 +3594,13 @@ router.post('/clear-data', async (req, res) => {
       }
 
       if (scope === 'reset_queue') {
-        // Just reset is_reported back to 0
+        if (scopedBranch) {
+          await pool.query('UPDATE loans SET is_reported = 0 WHERE TRIM(branch_name) = ?;', [scopedBranch]);
+          return res.json({
+            success: true,
+            message: `បានកំណត់កម្ចីក្នុងសាខា "${scopedBranch}" ត្រឡប់មកបញ្ជីតាមដានវិញជោគជ័យ (Reset Queue)!`
+          });
+        }
         await pool.query('UPDATE loans SET is_reported = 0;');
         return res.json({
           success: true,
@@ -2762,7 +3609,18 @@ router.post('/clear-data', async (req, res) => {
       }
 
       if (scope === 'all') {
-        // Clear all loans, par records, and non-Admin staff (preserve Admin so system stays accessible)
+        if (scopedBranch) {
+          await pool.query(deleteBranchParSql, [scopedBranch, scopedBranch, scopedBranch]);
+          await pool.query(deleteBranchLoansSql, [scopedBranch, scopedBranch]);
+          await pool.query(
+            "DELETE FROM credit_officers WHERE TRIM(branch_name) = ? AND LOWER(COALESCE(position, '')) NOT LIKE '%admin%';",
+            [scopedBranch]
+          );
+          return res.json({
+            success: true,
+            message: `បានសម្អាតទិន្នន័យទាំងស្រុងសម្រាប់តែសាខា "${scopedBranch}" ជោគជ័យ (សាខាផ្សេងមិនត្រូវបានប៉ះពាល់ឡើយ)!`
+          });
+        }
         await pool.query('DELETE FROM par_records;');
         await pool.query('DELETE FROM loans;');
         await pool.query("DELETE FROM credit_officers WHERE LOWER(COALESCE(position, '')) NOT LIKE '%admin%';");
@@ -2776,24 +3634,68 @@ router.post('/clear-data', async (req, res) => {
     }
 
     // Mock Mode
+    const isInScopedBranch = (branchVal, fallbackLoanCode, fallbackCoName) => {
+      if (!scopedBranch) return true;
+      const b = String(branchVal || '').trim();
+      if (b) return b === scopedBranch;
+      if (fallbackLoanCode) {
+        const ln = mockDB.loans.find(l => l.loan_code === fallbackLoanCode);
+        if (ln && ln.branch_name) return String(ln.branch_name).trim() === scopedBranch;
+      }
+      if (fallbackCoName) {
+        const co = mockDB.creditOfficers.find(c => c.name === fallbackCoName);
+        if (co && co.branch_name) return String(co.branch_name).trim() === scopedBranch;
+      }
+      return false;
+    };
+
     if (scope === 'par_records') {
+      if (scopedBranch) {
+        mockDB.parRecords = mockDB.parRecords.filter(r => !isInScopedBranch(r.branch_name, r.loan_code, r.credit_officer));
+        mockDB.loans.forEach(l => {
+          if (String(l.branch_name || '').trim() === scopedBranch) l.is_reported = 0;
+        });
+        return res.json({ success: true, message: `បានសម្អាតប្រវត្តិ PAR សម្រាប់តែសាខា "${scopedBranch}" ជោគជ័យ (Demo)!` });
+      }
       mockDB.parRecords = [];
       mockDB.loans.forEach(l => { l.is_reported = 0; });
       return res.json({ success: true, message: 'បានសម្អាតប្រវត្តិ PAR ទាំងអស់ជោគជ័យ (Demo)!' });
     }
 
     if (scope === 'loans') {
+      if (scopedBranch) {
+        mockDB.parRecords = mockDB.parRecords.filter(r => !isInScopedBranch(r.branch_name, r.loan_code, r.credit_officer));
+        mockDB.loans = mockDB.loans.filter(l => !isInScopedBranch(l.branch_name, null, l.credit_officer));
+        return res.json({ success: true, message: `បានសម្អាតកម្ចីសម្រាប់តែសាខា "${scopedBranch}" ជោគជ័យ (Demo)!` });
+      }
       mockDB.parRecords = [];
       mockDB.loans = [];
       return res.json({ success: true, message: 'បានសម្អាតកម្ចីទាំងអស់ជោគជ័យ (Demo)!' });
     }
 
     if (scope === 'reset_queue') {
-      mockDB.loans.forEach(l => { l.is_reported = 0; });
-      return res.json({ success: true, message: 'បានកំណត់កម្ចីឡើងវិញជោគជ័យ (Demo)!' });
+      mockDB.loans.forEach(l => {
+        if (!scopedBranch || String(l.branch_name || '').trim() === scopedBranch) {
+          l.is_reported = 0;
+        }
+      });
+      return res.json({
+        success: true,
+        message: scopedBranch
+          ? `បានកំណត់កម្ចីក្នុងសាខា "${scopedBranch}" ឡើងវិញជោគជ័យ (Demo)!`
+          : 'បានកំណត់កម្ចីឡើងវិញជោគជ័យ (Demo)!'
+      });
     }
 
     if (scope === 'all') {
+      if (scopedBranch) {
+        mockDB.parRecords = mockDB.parRecords.filter(r => !isInScopedBranch(r.branch_name, r.loan_code, r.credit_officer));
+        mockDB.loans = mockDB.loans.filter(l => !isInScopedBranch(l.branch_name, null, l.credit_officer));
+        mockDB.creditOfficers = mockDB.creditOfficers.filter(
+          c => resolveCanonicalRole(c.position) === 'Admin' || String(c.branch_name || '').trim() !== scopedBranch
+        );
+        return res.json({ success: true, message: `បានសម្អាតទិន្នន័យសាខា "${scopedBranch}" ជោគជ័យ (Demo)!` });
+      }
       mockDB.parRecords = [];
       mockDB.loans = [];
       mockDB.creditOfficers = mockDB.creditOfficers.filter(c => resolveCanonicalRole(c.position) === 'Admin');
@@ -2807,15 +3709,23 @@ router.post('/clear-data', async (req, res) => {
 });
 
 // -------------------------------------------------------------
-// POST /api/auto-clear - Manually trigger background auto-clear
+// POST /api/auto-clear - Manually trigger background auto-clear (Branch-scoped for Branch Admin)
 // -------------------------------------------------------------
 router.post('/auto-clear', async (req, res) => {
   try {
-    const result = await performAutoClear();
+    const authUser = await resolveVerifiedAuthUser(req);
+    if (!authUser || (authUser.role !== 'Admin' && authUser.role !== 'អ្នកគ្រប់គ្រងទូទៅ')) {
+      return res.status(403).json({
+        success: false,
+        error: 'សិទ្ធិមិនគ្រប់គ្រាន់៖ មានតែ Admin ឬ អ្នកគ្រប់គ្រងទូទៅ ប៉ុណ្ណោះដែលអាចដំណើរការ Auto-Clear បាន!'
+      });
+    }
+    const scopedBranch = getScopedBranch(authUser);
+    const result = await performAutoClear(scopedBranch);
     res.json({
       success: true,
       ...result,
-      message: `បានដំណើរការ Auto-Clear ជោគជ័យ! កម្ចីចំនួន ${result.resetCount || 0} ត្រូវបានកំណត់ឡើងវិញសម្រាប់ថ្ងៃនេះ។`
+      message: `បានដំណើរការ Auto-Clear ជោគជ័យ${scopedBranch ? ` (សាខា ${scopedBranch})` : ''}! កម្ចីចំនួន ${result.resetCount || 0} ត្រូវបានកំណត់ឡើងវិញសម្រាប់ថ្ងៃនេះ។`
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

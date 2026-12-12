@@ -1,6 +1,11 @@
 # Use official Node.js Alpine image for a lightweight production container
 FROM node:20-alpine
 
+# Install Chromium and fontconfig for Khmer PDF report generation
+RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
+
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+
 # Set working directory
 WORKDIR /app
 

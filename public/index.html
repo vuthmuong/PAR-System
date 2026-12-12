@@ -16,7 +16,7 @@
   <!-- Chart.js for Visual Analytics -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   
-  <link rel="stylesheet" href="css/style.css?v=2.4">
+  <link rel="stylesheet" href="css/style.css?v=2.7">
 </head>
 <body>
 
@@ -288,36 +288,22 @@
             <i class="fa-solid fa-table-list"></i>
             <span>បញ្ជីកម្ចីយឺតយ៉ាវដែលត្រូវចុះជួបដោះស្រាយ</span>
           </div>
-          <div class="panel-actions">
+          <div class="panel-actions collection-filter-row">
             <div class="search-input-wrapper">
               <i class="fa-solid fa-magnifying-glass search-icon"></i>
               <input type="text" id="collectionSearch" placeholder="ស្វែងរកកូដកម្ចី ឬឈ្មោះ..." oninput="filterLocalCollectionTable()">
             </div>
-            <select id="villageDropdown" onchange="fetchCollectionData()">
+            <select id="villageDropdown" onchange="fetchCollectionData()" aria-label="ជ្រើសរើសភូមិ">
               <option value="">-- ភូមិទាំងអស់ (All Villages) --</option>
             </select>
-            <select id="productTypeDropdown" onchange="fetchCollectionData()">
+            <select id="productTypeDropdown" onchange="fetchCollectionData()" aria-label="ជ្រើសរើសផលិតផល">
               <option value="">-- ផលិតផលទាំងអស់ (All Products) --</option>
               <option value="ថ្ងៃ">កម្ចីបង់ថ្ងៃ (Daily)</option>
               <option value="សប្តាហ៍">កម្ចីបង់សប្តាហ៍ (Weekly)</option>
               <option value="កន្លះខែ">កម្ចីបង់កន្លះខែ (Bi-weekly)</option>
               <option value="ខែ">កម្ចីបង់ខែ (Monthly)</option>
             </select>
-            <button class="btn btn-secondary" onclick="fetchCollectionData()" title="ផ្ទុកឡើងវិញ">
-              <i class="fa-solid fa-rotate"></i> <span>ផ្ទុកឡើងវិញ (Refresh)</span>
-            </button>
           </div>
-        </div>
-
-        <!-- Role Scope Notification Badge for Collection -->
-        <div id="collectionRoleScopeBadge" style="margin: 0 16px 12px 16px; padding: 10px 14px; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; font-size: 0.86rem; color: #166534; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <i class="fa-solid fa-user-shield" style="font-size: 1.1rem; color: #15803d;"></i>
-            <span id="collectionScopeText">កំពុងកំណត់សិទ្ធិតួនាទី...</span>
-          </div>
-          <button type="button" class="btn btn-secondary btn-sm" onclick="openLoginModal()" style="padding: 3px 10px; font-size: 0.78rem; border-radius: 6px;">
-            <i class="fa-solid fa-right-left"></i> ប្តូរគណនី/តួនាទី
-          </button>
         </div>
 
         <div class="table-container">
@@ -360,46 +346,37 @@
             <i class="fa-solid fa-file-lines"></i>
             <span>របាយការណ៍សកម្មភាព និងដំណោះស្រាយ PAR</span>
           </div>
-          <div class="panel-actions">
-            <div class="filter-group">
-              <label for="filterDate">ថ្ងៃណាត់បង់ប្រាក់៖</label>
-              <input type="date" id="filterDate" title="ជ្រើសរើសថ្ងៃណាត់បង់ប្រាក់" onchange="fetchReportData()">
+          <div class="panel-actions report-panel-actions">
+            <div class="report-filter-row">
+              <div class="filter-group">
+                <label for="filterDate">ថ្ងៃណាត់បង់ប្រាក់៖</label>
+                <input type="date" id="filterDate" title="ជ្រើសរើសថ្ងៃណាត់បង់ប្រាក់" onchange="fetchReportData()">
+              </div>
+
+              <div class="filter-group">
+                <label for="filterCO">មន្ត្រីឥណទាន៖</label>
+                <select id="filterCO" onchange="fetchReportData()">
+                  <option value="">-- មន្ត្រីទាំងអស់ (All COs) --</option>
+                </select>
+              </div>
+
+              <button type="button" class="btn btn-primary report-search-btn" onclick="fetchReportData()">
+                <i class="fa-solid fa-filter"></i> <span>ស្វែងរក</span>
+              </button>
             </div>
 
-            <div class="filter-group">
-              <label for="filterCO">មន្ត្រីឥណទាន៖</label>
-              <select id="filterCO" onchange="fetchReportData()">
-                <option value="">-- មន្ត្រីទាំងអស់ (All COs) --</option>
-              </select>
+            <div class="report-export-row">
+              <button type="button" class="btn btn-info" style="background-color: #0284c7; color: #fff;" onclick="openTelegramModal()" title="ផ្ញើរបាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់ទៅ Telegram Group">
+                <i class="fa-brands fa-telegram"></i> <span>ផ្ញើទៅ Telegram</span>
+              </button>
+              <button type="button" class="btn btn-success" onclick="exportReportToCSV()">
+                <i class="fa-solid fa-file-csv"></i> <span>ទាញយក CSV</span>
+              </button>
+              <button type="button" class="btn btn-secondary" onclick="window.print()">
+                <i class="fa-solid fa-print"></i> <span>បោះពុម្ព</span>
+              </button>
             </div>
-
-            <button class="btn btn-primary" onclick="fetchReportData()">
-              <i class="fa-solid fa-filter"></i> ស្វែងរក
-            </button>
-            <button type="button" class="btn btn-secondary" onclick="showAllReportDates()" title="បង្ហាញកំណត់ត្រា PAR ទាំងអស់ដោយមិនកំណត់ថ្ងៃណាត់បង់">
-              <i class="fa-solid fa-list"></i> បង្ហាញទាំងអស់
-            </button>
-            <button type="button" class="btn btn-info" style="background-color: #0284c7; color: #fff;" onclick="openTelegramModal()" title="ផ្ញើរបាយការណ៍អតិថិជនដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់ទៅ Telegram Group">
-              <i class="fa-brands fa-telegram"></i> ផ្ញើទៅ Telegram
-            </button>
-            <button class="btn btn-success" onclick="exportReportToCSV()">
-              <i class="fa-solid fa-file-csv"></i> ទាញយក CSV
-            </button>
-            <button class="btn btn-secondary" onclick="window.print()">
-              <i class="fa-solid fa-print"></i> បោះពុម្ព
-            </button>
           </div>
-        </div>
-
-        <!-- Role & Branch Scope Notification Badge for PAR Report -->
-        <div id="reportRoleScopeBadge" style="margin: 0 16px 12px 16px; padding: 10px 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 0.86rem; color: #1e40af; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <i class="fa-solid fa-building-shield" style="font-size: 1.1rem; color: #2563eb;"></i>
-            <span id="reportScopeText">របាយការណ៍ PAR ត្រូវបានកំណត់បង្ហាញតែក្នុងសាខារបស់អ្នកប៉ុណ្ណោះ</span>
-          </div>
-          <span style="font-size: 0.8rem; color: #3b82f6; display: flex; align-items: center; gap: 5px;">
-            <i class="fa-solid fa-lock"></i> រក្សាទុកប្រវត្តិតាមថ្ងៃបន្តបន្ទាប់
-          </span>
         </div>
 
         <div class="table-container">
@@ -407,10 +384,11 @@
             <thead>
               <tr id="reportHeadersRow">
                 <th>លេខកូដកម្ចី</th>
-                <th>ឈ្មោះអតិថិជន</th>
+                <th class="sticky-col">ឈ្មោះអតិថិជន</th>
                 <th>ប្រាក់ដើមនៅជំពាក់</th>
                 <th>កាលបរិច្ឆេទណាត់បង់</th>
                 <th>ចំនួនទឹកប្រាក់សន្យា</th>
+                <th>ចំណាត់ថ្នាក់អតិថិជន</th>
                 <th>កាលបរិច្ឆេទចុះជួប</th>
                 <th>កាលបរិច្ឆេទរាយការណ៍</th>
                 <th>មន្ត្រីឥណទាន</th>
@@ -420,7 +398,7 @@
             </thead>
             <tbody id="reportTableBody">
               <tr>
-                <td colspan="10" class="text-center">សូមចុចប៊ូតុង "ស្វែងរក" ដើម្បីទាញយកទិន្នន័យ</td>
+                <td colspan="11" class="text-center">សូមចុចប៊ូតុង "ស្វែងរក" ដើម្បីទាញយកទិន្នន័យ</td>
               </tr>
             </tbody>
           </table>
@@ -902,71 +880,76 @@
 
   <!-- Modal Popup: Submit Reason & Solution -->
   <div id="reasonModal" class="modal">
-    <div class="modal-dialog">
+    <div class="modal-dialog reason-modal-dialog">
       <div class="modal-content">
         <div class="modal-header">
           <div class="modal-title">
             <i class="fa-solid fa-pen-to-square"></i>
             <span>បន្ថែមដំណោះស្រាយ និងកំណត់ត្រា (Add Solution)</span>
           </div>
-          <button class="btn-close-modal" onclick="closeModal()">&times;</button>
+          <button type="button" class="btn-close-modal" onclick="closeModal()" aria-label="Close">&times;</button>
         </div>
 
         <form id="reasonForm" onsubmit="handleSubmitReason(event)">
           <div class="modal-body">
-            <!-- Row 1 -->
-            <div class="modal-form-row">
+            <!-- Row 1: Loan Code, Customer Name, Phone Number -->
+            <div class="modal-form-row modal-form-row-3">
               <div class="form-group">
-                <label>លេខកូដកម្ចី (Loan Code):</label>
+                <label for="modalLoanCode">លេខកូដកម្ចី<span class="label-en"> (Loan Code)</span>:</label>
                 <input type="text" id="modalLoanCode" readonly class="input-readonly">
               </div>
               <div class="form-group">
-                <label>ឈ្មោះអតិថិជន (Customer Name):</label>
+                <label for="modalCustomerName">ឈ្មោះអតិថិជន<span class="label-en"> (Customer Name)</span>:</label>
                 <input type="text" id="modalCustomerName" readonly class="input-readonly">
               </div>
-            </div>
-
-            <!-- Row 1.5: Phone & Guarantor -->
-            <div class="modal-form-row">
               <div class="form-group">
-                <label>លេខទូរស័ព្ទ (Phone Number):</label>
+                <label for="modalCustomerPhone">លេខទូរសព្ទ<span class="label-en"> (Phone Number)</span>:</label>
                 <input type="text" id="modalCustomerPhone" readonly class="input-readonly">
               </div>
-              <div class="form-group">
-                <label>អ្នកធានា (Guarantor):</label>
-                <input type="text" id="modalGuarantor" readonly class="input-readonly">
-              </div>
             </div>
 
-            <!-- Row 2 -->
-            <div class="modal-form-row">
+            <!-- Row 2: Guarantor, Credit Officer, Visit Date -->
+            <div class="modal-form-row modal-form-row-3">
               <div class="form-group">
-                <label>ឈ្មោះមន្ត្រីឥណទាន (Credit Officer) <span class="required">*</span>:</label>
+                <label for="modalGuarantor">អ្នកធានា<span class="label-en"> (Guarantor)</span>:</label>
+                <input type="text" id="modalGuarantor" readonly class="input-readonly">
+              </div>
+              <div class="form-group">
+                <label for="modalCO">មន្ត្រីឥណទាន<span class="label-en"> (Credit Officer)</span> <span class="required">*</span>:</label>
                 <select id="modalCO" required>
                   <option value="">-- ជ្រើសរើស (Select CO) --</option>
                 </select>
               </div>
               <div class="form-group">
-                <label>កាលបរិច្ឆេទចុះជួប (Visit Date):</label>
+                <label for="modalMeetingDate">កាលបរិច្ឆេទចុះជួប<span class="label-en"> (Visit Date)</span>:</label>
                 <input type="date" id="modalMeetingDate">
               </div>
             </div>
 
-            <!-- Row 3 -->
-            <div class="modal-form-row">
+            <!-- Row 3: Promise Date, Promised Amount, Customer Classification -->
+            <div class="modal-form-row modal-form-row-3">
               <div class="form-group">
-                <label>កាលបរិច្ឆេទណាត់បង់ (Promise Date) <span class="required">*</span>:</label>
+                <label for="modalPaymentDate">កាលបរិច្ឆេទណាត់បង់<span class="label-en"> (Promise Date)</span> <span class="required">*</span>:</label>
                 <input type="date" id="modalPaymentDate" required>
               </div>
               <div class="form-group">
-                <label>ចំនួនទឹកប្រាក់សន្យា (Promised Amount):</label>
+                <label for="modalPromisedAmount">ចំនួនប្រាក់សន្យា<span class="label-en"> (Promised Amount)</span>:</label>
                 <input type="number" id="modalPromisedAmount" step="any" min="0" placeholder="0.00">
+              </div>
+              <div class="form-group">
+                <label for="modalCustomerClassification">ចំណាត់ថ្នាក់អតិថិជន<span class="label-en"> (Classification)</span>:</label>
+                <select id="modalCustomerClassification">
+                  <option value="">-- ជ្រើសរើស --</option>
+                  <option value="មានឆន្ទះ-គ្មានលុយ">មានឆន្ទះ-គ្មានលុយ</option>
+                  <option value="គ្មានឆន្ទះ-គ្មានលុយ">គ្មានឆន្ទះ-គ្មានលុយ</option>
+                  <option value="គ្មានឆន្ទះ-មានលុយ">គ្មានឆន្ទះ-មានលុយ</option>
+                </select>
               </div>
             </div>
 
             <!-- Row 4: Solution -->
             <div class="form-group">
-              <label>ដំណោះស្រាយ (Proposed Solution) <span class="required">*</span>:</label>
+              <label for="modalSolution">ដំណោះស្រាយ<span class="label-en"> (Proposed Solution)</span> <span class="required">*</span>:</label>
               <textarea id="modalSolution" rows="4" required placeholder="សូមបញ្ចូលលម្អិតពីលទ្ធផលនៃការចុះជួប និងដំណោះស្រាយដែលបានព្រមព្រៀងជាមួយអតិថិជន..."></textarea>
             </div>
           </div>
@@ -990,12 +973,12 @@
 
   <!-- Modal: Telegram Report Dispatcher -->
   <div id="telegramModal" class="modal">
-    <div class="modal-dialog" style="max-width: 640px;">
+    <div class="modal-dialog" style="max-width: 860px;">
       <div class="modal-content">
         <div class="modal-header" style="background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%); color: #fff;">
           <div class="modal-title" style="color: #fff;">
             <i class="fa-brands fa-telegram" style="font-size: 1.4rem;"></i>
-            <span>ផ្ញើរបាយការណ៍ទៅ Telegram Group</span>
+            <span>ផ្ញើរបាយការណ៍ PDF ទៅ Telegram Group</span>
           </div>
           <button type="button" class="btn-close-modal" style="color: #fff;" onclick="closeTelegramModal()">&times;</button>
         </div>
@@ -1016,7 +999,7 @@
                   <option value="">-- កំពុងទាញបញ្ជីសាខា... --</option>
                 </select>
                 <small style="color: var(--text-muted); display: block; margin-top: 4px;">
-                  ជ្រើសរើសសាខាដើម្បីផ្ញើរបាយការណ៍ចូលគ្រុប Telegram របស់សាខានោះ
+                  ជ្រើសរើសសាខាដើម្បីផ្ញើរបាយការណ៍ PDF ចូលគ្រុប Telegram របស់សាខានោះ
                 </small>
               </div>
               <div class="form-group">
@@ -1050,16 +1033,24 @@
               </details>
             </div>
 
-            <!-- Message Preview Box -->
+            <!-- PDF Report Preview Box -->
             <div class="form-group">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <label style="margin: 0;">ទម្រង់សារដែលត្រូវផ្ញើ (Message Preview):</label>
-                <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.75rem;" onclick="generateTelegramPreview()">
-                  <i class="fa-solid fa-arrows-rotate"></i> ផ្ទុកសារឡើងវិញ
-                </button>
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                <label style="margin: 0;">
+                  <i class="fa-solid fa-file-pdf" style="color: #dc2626;"></i>
+                  ឯកសាររបាយការណ៍ PDF បំបែកតាមមន្ត្រីឥណទាន (Per-CO PDF Preview):
+                </label>
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="btnPreviewTelegramPdf" class="btn btn-secondary btn-sm" style="padding: 3px 10px; font-size: 0.78rem; background-color: #dc2626; color: #fff; border-color: #dc2626;" onclick="previewTelegramPdf()" disabled>
+                    <i class="fa-solid fa-file-pdf"></i> មើល PDF រួម
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 10px; font-size: 0.78rem;" onclick="generateTelegramPreview()">
+                    <i class="fa-solid fa-arrows-rotate"></i> ផ្ទុកឡើងវិញ
+                  </button>
+                </div>
               </div>
-              <div id="tgMessagePreview" style="background-color: #1e293b; color: #f8fafc; padding: 14px; border-radius: 8px; font-family: 'Consolas', 'Courier New', monospace; font-size: 0.85rem; max-height: 200px; overflow-y: auto; white-space: pre-wrap; line-height: 1.5; border: 1px solid #334155;">
-                កំពុងបង្កើតទម្រង់សារ...
+              <div id="tgMessagePreview" style="background-color: #ffffff; color: #0f172a; padding: 10px; border-radius: 8px; font-size: 0.82rem; max-height: 260px; overflow: auto; border: 1px solid #cbd5e1;">
+                កំពុងបង្កើតទម្រង់របាយការណ៍ PDF...
               </div>
             </div>
           </div>
@@ -1067,7 +1058,7 @@
           <div class="modal-footer">
             <button type="button" class="btn btn-secondary" onclick="closeTelegramModal()">បោះបង់ (Cancel)</button>
             <button type="submit" id="btnSendTelegram" class="btn btn-info" style="background-color: #0284c7; color: white;">
-              <i class="fa-brands fa-telegram"></i> <span>ផ្ញើសារទៅ Telegram (Send Now)</span>
+              <i class="fa-solid fa-file-pdf"></i> <span>ផ្ញើរបាយការណ៍ PDF ទៅ Telegram</span>
             </button>
           </div>
         </form>
@@ -1086,24 +1077,35 @@
           </div>
           <button class="btn-close-modal" onclick="closeQrModal()">&times;</button>
         </div>
-        <div class="modal-body" style="text-align: center; padding: 22px 18px;">
-          <p style="font-size: 0.92rem; color: var(--text-main); margin-bottom: 14px;">
-            សូមភ្ជាប់ទូរស័ព្ទដៃជាមួយ <strong>Wi-Fi តែមួយជាមួយកុំព្យូទ័រ</strong> បន្ទាប់មក Scan QR Code ឬបើក Link ខាងក្រោម៖
-          </p>
+        <div class="modal-body" style="text-align: center; padding: 20px 18px;">
+          <div id="qrStatusBanner" style="font-size: 0.88rem; color: #0f172a; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 10px 12px; margin-bottom: 14px; text-align: left; line-height: 1.5;">
+            <i class="fa-solid fa-spinner fa-spin"></i> កំពុងត្រួតពិនិត្យតំណភ្ជាប់ទូរស័ព្ទ...
+          </div>
+          <div id="qrModeButtons" style="display: none; gap: 8px; justify-content: center; margin-bottom: 14px; flex-wrap: wrap;">
+            <button type="button" id="btnQrModePublic" class="btn btn-primary btn-sm" onclick="selectQrUrlMode('public')">
+              <i class="fa-solid fa-globe"></i> Public Link (4G / 5G / Wi-Fi)
+            </button>
+            <button type="button" id="btnQrModeWifi" class="btn btn-secondary btn-sm" onclick="selectQrUrlMode('wifi')">
+              <i class="fa-solid fa-wifi"></i> Wi-Fi ក្នុងហាង / ការិយាល័យ
+            </button>
+          </div>
           <div style="background: #fff; padding: 12px; border: 2px dashed #cbd5e1; border-radius: 12px; display: inline-block; margin-bottom: 14px; box-shadow: var(--shadow-sm);">
             <img id="qrCodeImg" src="" alt="Mobile QR Code" style="width: 200px; height: 200px; display: block; border-radius: 8px;">
           </div>
           <div class="form-group" style="text-align: left; margin-bottom: 12px;">
             <label style="font-size: 0.85rem; font-weight: 600; color: var(--text-muted);">Link សម្រាប់បើកក្នុង Chrome / Safari:</label>
-            <div style="display: flex; gap: 8px;">
-              <input type="text" id="mobileUrlInput" readonly class="input-readonly" style="font-weight: 700; color: var(--primary-color); flex: 1;">
+            <div style="display: flex; gap: 6px;">
+              <input type="text" id="mobileUrlInput" readonly class="input-readonly" style="font-weight: 700; color: var(--primary-color); flex: 1; min-width: 0;">
               <button type="button" class="btn btn-secondary btn-sm" onclick="copyMobileUrl()" title="ចម្លង Link">
                 <i class="fa-solid fa-copy"></i> Copy
               </button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="refreshQrModal()" title="ផ្ទុក Link ថ្មីឡើងវិញ">
+                <i class="fa-solid fa-arrows-rotate"></i>
+              </button>
             </div>
           </div>
-          <div style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.4; background: #f8fafc; padding: 10px; border-radius: 8px; text-align: left;">
-            💡 <strong>គន្លឹះ៖</strong> នៅពេលបើកក្នុងទូរស័ព្ទដៃ លោកអ្នកអាចចុច <em>"Add to Home Screen"</em> ដើម្បីប្រើប្រាស់ដូចជា App ទូរស័ព្ទបានយ៉ាងងាយស្រួល។
+          <div style="font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; background: #f8fafc; padding: 10px; border-radius: 8px; text-align: left;">
+            💡 <strong>ចំណាំសំខាន់៖</strong> រាល់ពេលបើកកុំព្យូទ័រឡើងវិញ Link <code>.trycloudflare.com</code> នឹងប្តូរថ្មីជានិច្ច (Link ចាស់នឹងមិនដំណើរការទេ)។ សូម Scan QR Code ឬ Copy Link ថ្មីពីទីនេះដើម្បីបើកលើទូរស័ព្ទ។
           </div>
         </div>
         <div class="modal-footer">
@@ -1241,6 +1243,6 @@
     </div>
   </div>
 
-  <script src="js/app.js?v=3.0"></script>
+  <script src="js/app.js?v=3.6"></script>
 </body>
 </html>

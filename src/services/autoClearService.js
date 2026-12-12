@@ -3,8 +3,11 @@ const { getPool, isLiveDB, getLocalDateString, mockDB } = require('../config/db'
 // -------------------------------------------------------------
 // Auto-Clear Process: Resets Remark & is_reported for the next day
 // -------------------------------------------------------------
-async function performAutoClear() {
+async function performAutoClear(branchName = null) {
   const today = getLocalDateString();
+  const scopedBranch = branchName && String(branchName).trim() && branchName !== 'all' && branchName !== 'ទូទាំងស្ថាប័ន'
+    ? String(branchName).trim()
+    : null;
 
   try {
     if (isLiveDB()) {
@@ -13,6 +16,13 @@ async function performAutoClear() {
 
       // Update loans that were marked as reported on a PREVIOUS Cambodia calendar day
       // Exclude loans marked as 'បង់ដាច់' (paid off / settled)
+      const params = [today, today];
+      let branchSql = '';
+      if (scopedBranch) {
+        branchSql = ' AND TRIM(branch_name) = ?';
+        params.push(scopedBranch);
+      }
+
       const [result] = await pool.query(`
         UPDATE loans 
         SET is_reported = 0, remark = NULL 
@@ -21,20 +31,22 @@ async function performAutoClear() {
           AND (
             (last_reported_date IS NOT NULL AND last_reported_date < ?)
             OR (last_reported_date IS NULL AND DATE(CONVERT_TZ(updated_at, '+00:00', '+07:00')) < ?)
-          );
-      `, [today, today]);
+          )
+          ${branchSql};
+      `, params);
 
       const count = result.affectedRows || 0;
       if (count > 0) {
-        console.log(`⏰ [Background Auto-Clear] Successfully reset ${count} loans for today (${today}).`);
+        console.log(`⏰ [Background Auto-Clear] Successfully reset ${count} loans${scopedBranch ? ` for branch ${scopedBranch}` : ''} for today (${today}).`);
       }
-      return { success: true, resetCount: count, date: today };
+      return { success: true, resetCount: count, date: today, branch: scopedBranch };
     }
 
     // Mock Mode
     let count = 0;
     mockDB.loans.forEach(loan => {
-      if (loan.is_reported === 1 && loan.remark !== 'បង់ដាច់' && loan.last_reported_date && loan.last_reported_date < today) {
+      const matchesBranch = !scopedBranch || String(loan.branch_name || '').trim() === scopedBranch;
+      if (matchesBranch && loan.is_reported === 1 && loan.remark !== 'បង់ដាច់' && loan.last_reported_date && loan.last_reported_date < today) {
         loan.is_reported = 0;
         loan.remark = null;
         count++;
@@ -42,9 +54,9 @@ async function performAutoClear() {
     });
 
     if (count > 0) {
-      console.log(`⏰ [Demo Background Auto-Clear] Reset ${count} loans for today (${today}).`);
+      console.log(`⏰ [Demo Background Auto-Clear] Reset ${count} loans${scopedBranch ? ` for branch ${scopedBranch}` : ''} for today (${today}).`);
     }
-    return { success: true, resetCount: count, date: today };
+    return { success: true, resetCount: count, date: today, branch: scopedBranch };
   } catch (error) {
     console.error('❌ [Background Auto-Clear Error]:', error.message);
     return { success: false, error: error.message };

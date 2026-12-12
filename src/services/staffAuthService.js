@@ -41,6 +41,39 @@ function resolveCanonicalRole(position) {
 }
 
 /**
+ * Determine whether a branch string represents system-wide (all branches) scope
+ */
+function isGlobalBranchValue(branch) {
+  const b = String(branch || '').trim();
+  return !b || b.toLowerCase() === 'all' || b === 'ទូទាំងស្ថាប័ន';
+}
+
+/**
+ * Resolve canonical branch value stored in session ('all' for global, or trimmed branch name)
+ */
+function resolveUserBranch(branchName) {
+  const raw = String(branchName || '').trim();
+  return isGlobalBranchValue(raw) ? 'all' : raw;
+}
+
+/**
+ * Return the concrete branch a user is restricted to, or null if system-wide ('all')
+ */
+function getScopedBranch(user) {
+  if (!user) return null;
+  const raw = String(user.branch || '').trim();
+  return isGlobalBranchValue(raw) ? null : raw;
+}
+
+function isBranchScopedAdmin(user) {
+  return !!(user && user.role === 'Admin' && getScopedBranch(user) !== null);
+}
+
+function isGlobalAdmin(user) {
+  return !!(user && user.role === 'Admin' && getScopedBranch(user) === null);
+}
+
+/**
  * Normalize passcode string for reliable comparison (handles Khmer digits, zero-width chars, subscript order)
  */
 function normalizePasscodeForCompare(str) {
@@ -176,6 +209,8 @@ function extractAuthUser(req) {
     token = authHeader.slice(7).trim();
   } else if (req.headers?.['x-auth-token']) {
     token = String(req.headers['x-auth-token']).trim();
+  } else if (req.query?.token) {
+    token = String(req.query.token).trim();
   }
   if (!token) return null;
   return verifySessionToken(token);
@@ -192,6 +227,11 @@ function sanitizeStaffRow(row, isAdmin = false) {
 
 module.exports = {
   resolveCanonicalRole,
+  isGlobalBranchValue,
+  resolveUserBranch,
+  getScopedBranch,
+  isBranchScopedAdmin,
+  isGlobalAdmin,
   normalizePasscodeForCompare,
   buildStaffPasscode,
   generateNextStaffCode,

@@ -81,6 +81,8 @@ const mockDB = {
       credit_officer: 'សុខ សុវណ្ណ',
       meeting_date: '2024-09-20',
       payment_date: '2024-10-05',
+      promised_amount: 500,
+      customer_classification: 'មានឆន្ទះ-គ្មានលុយ',
       solution: 'អតិថិជនសន្យាលក់ផលដំណាំប្រមូលប្រាក់មកទូទាត់បង្គ្រប់ត្រឹមថ្ងៃ ០៥ ខែតុលា',
       report_date: '2024-09-21',
       status: 'Open'
@@ -172,6 +174,24 @@ async function ensureStaffAuthSchema(activePool) {
   }
 }
 
+async function ensureParRecordsSchema(activePool) {
+  if (!activePool) return;
+  try {
+    const [cols] = await activePool.query('DESCRIBE par_records');
+    const colNames = new Set(cols.map(c => c.Field));
+
+    if (!colNames.has('customer_classification')) {
+      await activePool.query(`
+        ALTER TABLE par_records
+        ADD COLUMN customer_classification VARCHAR(100) DEFAULT NULL COMMENT 'ចំណាត់ថ្នាក់អតិថិជន (Customer Classification)' AFTER promised_amount
+      `);
+      console.log('✅ [Migration] Added customer_classification column to par_records.');
+    }
+  } catch (err) {
+    console.warn(`⚠️ [Migration] ensureParRecordsSchema warning: ${err.message}`);
+  }
+}
+
 async function connectOnce() {
   if (pool) {
     try {
@@ -194,6 +214,7 @@ async function connectOnce() {
   if (!schemaEnsured) {
     schemaEnsured = true;
     await ensureStaffAuthSchema(pool);
+    await ensureParRecordsSchema(pool);
   }
   return true;
 }
@@ -280,6 +301,7 @@ module.exports = {
   initDB,
   ensureDBConnection,
   ensureStaffAuthSchema,
+  ensureParRecordsSchema,
   getPool: () => pool,
   isLiveDB: () => isConnected,
   isProductionDBConfigured: () => isRemoteDBConfigured,

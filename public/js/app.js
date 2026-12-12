@@ -6,6 +6,7 @@
 let collectionCache = [];
 let currentUser = null; // { id, branch, role, name, position, token }
 let staffDirectoryCache = [];
+let loginStaffListCache = [];
 let showStaffPasscodes = true;
 let staffPasscodeManuallyEdited = false;
 
@@ -15,6 +16,24 @@ function getAuthHeaders(extra = {}) {
     headers['Authorization'] = `Bearer ${currentUser.token}`;
   }
   return headers;
+}
+
+function isGlobalBranchClient(branch) {
+  const b = String(branch || '').trim();
+  return !b || b.toLowerCase() === 'all' || b === 'ទូទាំងស្ថាប័ន';
+}
+
+function getScopedBranchClient(user = currentUser) {
+  if (!user) return null;
+  return isGlobalBranchClient(user.branch) ? null : String(user.branch).trim();
+}
+
+function isBranchScopedAdminClient(user = currentUser) {
+  return !!(user && user.role === 'Admin' && getScopedBranchClient(user) !== null);
+}
+
+function isGlobalAdminClient(user = currentUser) {
+  return !!(user && user.role === 'Admin' && getScopedBranchClient(user) === null);
 }
 
 function resolveCanonicalRoleClient(position) {
@@ -63,14 +82,33 @@ document.addEventListener('DOMContentLoaded', async () => {
   const filterDateInput = document.getElementById('filterDate');
   if (filterDateInput) filterDateInput.value = today;
 
-  // Restore saved signed session first so Admin token is sent when preloading staff directory
+  // Restore saved signed session and re-validate against server so branch scope is always fresh
   currentUser = getSavedSessionUser();
+  if (currentUser && currentUser.token) {
+    try {
+      const sessionRes = await fetch('/api/auth/session', { headers: getAuthHeaders() });
+      const sessionData = await sessionRes.json();
+      if (sessionRes.ok && sessionData.success && sessionData.user) {
+        currentUser = {
+          ...currentUser,
+          ...sessionData.user,
+          token: sessionData.token || currentUser.token
+        };
+        saveSessionUser(currentUser);
+      } else if (sessionRes.status === 401) {
+        currentUser = null;
+        localStorage.removeItem('par_user_session');
+      }
+    } catch (e) {
+      // Keep local session if temporarily offline
+    }
+  }
 
   // Always check DB connectivity immediately on load so user is warned if TiDB is offline
   await checkDbStatus();
 
-  // 1. Preload staff directory first so login dropdowns have staff data ready
-  await loadStaffList();
+  // 1. Preload login staff list (all branches, sanitized) & directory (scoped by auth token)
+  await Promise.all([loadLoginStaffList(), loadStaffList()]);
 
   // 2. Initialize or restore user session UI & prompt verification modal
   initSessionUser();
@@ -214,7 +252,7 @@ function renderUnauthenticatedState() {
   if (repTbody) {
     repTbody.innerHTML = `
       <tr>
-        <td colspan="10" class="text-center" style="padding: 40px 20px;">
+        <td colspan="11" class="text-center" style="padding: 40px 20px;">
           <div style="max-width: 440px; margin: 0 auto; color: #475569;">
             <div style="width: 56px; height: 56px; background: #fef3c7; color: #d97706; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 14px auto; font-size: 1.6rem;">
               <i class="fa-solid fa-file-shield"></i>
@@ -309,7 +347,21 @@ function applyRoleUIPermissions() {
     if (sidebarNavAddLoan) sidebarNavAddLoan.style.display = '';
     if (sidebarNavImportManage) sidebarNavImportManage.style.display = '';
 
-    if (gmNotice) gmNotice.style.display = 'none';
+    if (gmNotice) {
+      const adminBranch = getScopedBranchClient();
+      if (adminBranch) {
+        gmNotice.innerHTML = `
+          <i class="fa-solid fa-shield-halved" style="font-size: 1rem; color: #0284c7; margin-right: 6px;"></i>
+          <strong>វិសាលភាព Admin សាខា "${escapeHtml(adminBranch)}"៖</strong> លោកអ្នកមានសិទ្ធិគ្រប់គ្រងកម្ចី បញ្ជីបុគ្គលិក និងសម្អាតទិន្នន័យសម្រាប់តែ<strong>សាខា ${escapeHtml(adminBranch)}</strong> ប៉ុណ្ណោះ មិនអាចប៉ះពាល់ ឬមើលទិន្នន័យសាខាផ្សេងឡើយ។
+        `;
+        gmNotice.style.background = '#eff6ff';
+        gmNotice.style.borderColor = '#bfdbfe';
+        gmNotice.style.color = '#1e40af';
+        gmNotice.style.display = 'block';
+      } else {
+        gmNotice.style.display = 'none';
+      }
+    }
     if (importStaffPanel) importStaffPanel.style.display = 'block';
     if (staffDirectoryPanel) staffDirectoryPanel.style.display = 'block';
     if (dangerZonePanel) dangerZonePanel.style.display = 'block';
@@ -327,7 +379,16 @@ function applyRoleUIPermissions() {
     if (sidebarNavAddLoan) sidebarNavAddLoan.style.display = 'none';
     if (sidebarNavImportManage) sidebarNavImportManage.style.display = '';
 
-    if (gmNotice) gmNotice.style.display = 'block';
+    if (gmNotice) {
+      gmNotice.innerHTML = `
+        <i class="fa-solid fa-circle-exclamation" style="font-size: 1rem; color: #ca8a04; margin-right: 6px;"></i>
+        <strong>សេចក្តីជូនដំណឹងតួនាទីអ្នកគ្រប់គ្រងទូទៅ៖</strong> លោកអ្នកត្រូវបានអនុញ្ញាតឱ្យនាំចូលតែទិន្នន័យ <strong>PAR Data (Import Loans)</strong> សម្រាប់សាខារបស់លោកអ្នកប៉ុណ្ណោះ។ មុខងារនាំចូលមន្ត្រី និងសម្អាតទិន្នន័យប្រព័ន្ធត្រូវបានចាក់សោរដោយសុវត្ថិភាព។
+      `;
+      gmNotice.style.background = '#fefce8';
+      gmNotice.style.borderColor = '#fef08a';
+      gmNotice.style.color = '#854d0e';
+      gmNotice.style.display = 'block';
+    }
     if (importStaffPanel) importStaffPanel.style.display = 'none';
     if (staffDirectoryPanel) staffDirectoryPanel.style.display = 'none';
     if (dangerZonePanel) dangerZonePanel.style.display = 'none';
@@ -372,19 +433,24 @@ function updateRoleScopeBadges() {
     } else if (currentUser.role === 'ប្រធានមន្ត្រីឥណទាន') {
       colText.innerHTML = `📍 សាខា: <strong>${escapeHtml(branchName)}</strong> &middot; 🎖️ តួនាទី: <strong>ប្រធានមន្ត្រីឥណទាន</strong> (${escapeHtml(currentUser.name)}) &middot; ⏳ បង្ហាញ: <strong>យឺត ២ ដល់ ៣ ថ្ងៃ</strong>`;
     } else if (currentUser.role === 'ប្រធានសាខា') {
-      colText.innerHTML = `📍 សាខា: <strong>${escapeHtml(branchName)}</strong> &middot; 👔 ប្រធានសាខា: <strong>${escapeHtml(currentUser.name)}</strong> &middot; ⏳ បង្ហាញ: <strong>យឺត ៤ ថ្ងៃឡើងទៅ</strong> (ទូទាំងសាខា)`;
+      colText.innerHTML = `📍 សាខា: <strong>${escapeHtml(branchName)}</strong> &middot; 👔 ប្រធានសាខា: <strong>${escapeHtml(currentUser.name)}</strong> &middot; ⏳ បង្ហាញ: <strong>អតិថិជនយឺតទាំងអស់មិនទាន់រាយការណ៍ ឬបាន Close</strong>`;
     } else if (currentUser.role === 'អ្នកគ្រប់គ្រងទូទៅ') {
       colText.innerHTML = `📍 សាខា: <strong>${escapeHtml(branchName)}</strong> &middot; 🏢 អ្នកគ្រប់គ្រងទូទៅ: <strong>${escapeHtml(currentUser.name)}</strong> &middot; ⏳ បង្ហាញ: <strong>គ្រប់កម្រិតថ្ងៃយឺត (ក្នុងសាខា)</strong>`;
     } else if (currentUser.role === 'Admin') {
-      colText.innerHTML = `📍 វិសាលភាព: <strong>${escapeHtml(branchName)}</strong> &middot; 👑 <strong>Admin</strong> &middot; ⏳ បង្ហាញ: <strong>គ្រប់កម្រិតថ្ងៃយឺតទូទាំងប្រព័ន្ធ</strong>`;
+      const scopedBranch = getScopedBranchClient();
+      if (scopedBranch) {
+        colText.innerHTML = `🔒 សាខា: <strong>${escapeHtml(scopedBranch)}</strong> &middot; 👑 <strong>Admin សាខា</strong> (${escapeHtml(currentUser.name)}) &middot; ⏳ បង្ហាញ: <strong>គ្រប់កម្រិតថ្ងៃយឺតក្នុងសាខា ${escapeHtml(scopedBranch)} ប៉ុណ្ណោះ</strong>`;
+      } else {
+        colText.innerHTML = `📍 វិសាលភាព: <strong>${escapeHtml(branchName)}</strong> &middot; 👑 <strong>Admin</strong> &middot; ⏳ បង្ហាញ: <strong>គ្រប់កម្រិតថ្ងៃយឺតទូទាំងប្រព័ន្ធ</strong>`;
+      }
     }
   }
 
   if (repText) {
-    if (currentUser.role === 'Admin') {
-      repText.innerHTML = `🌐 <strong>របាយការណ៍ PAR ទូទាំងស្ថាប័ន</strong> (Admin មើលបានគ្រប់សាខា &middot; រក្សាទុកប្រវត្តិតាមថ្ងៃបន្តបន្ទាប់)`;
+    if (isGlobalAdminClient()) {
+      repText.innerHTML = `🌐 <strong>របាយការណ៍ PAR ទូទាំងស្ថាប័ន</strong> (Admin មើលបានគ្រប់សាខា &middot; ទាញតែអតិថិជនដល់ថ្ងៃណាត់ និងស្ថានភាព Open)`;
     } else {
-      repText.innerHTML = `🔒 <strong>របាយការណ៍ PAR សាខា ${escapeHtml(branchName)}</strong> (មិនអនុញ្ញាតឱ្យមើលសាខាផ្សេងឡើយ &middot; រក្សាទុកប្រវត្តិតាមថ្ងៃបន្តបន្ទាប់)`;
+      repText.innerHTML = `🔒 <strong>របាយការណ៍ PAR សាខា ${escapeHtml(branchName)}</strong> (មិនអនុញ្ញាតឱ្យមើលសាខាផ្សេងឡើយ &middot; ទាញតែអតិថិជនដល់ថ្ងៃណាត់ និងស្ថានភាព Open)`;
     }
   }
 }
@@ -418,7 +484,8 @@ function openLoginModal(force = false) {
   populateLoginStaffOptions();
 
   if (currentUser && staffSelect) {
-    const matched = staffDirectoryCache.find(
+    const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
+    const matched = loginSource.find(
       s => (currentUser.id && String(s.id) === String(currentUser.id)) || s.name === currentUser.name
     );
     if (matched) {
@@ -467,12 +534,12 @@ function populateLoginBranches() {
   const branchSelect = document.getElementById('loginBranchSelect');
   if (!branchSelect) return;
   const currentVal = branchSelect.value;
+  const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
 
   const branches = [...new Set(
-    staffDirectoryCache
-      .filter(s => resolveCanonicalRoleClient(s.position) !== 'Admin')
+    loginSource
       .map(s => (s.branch_name || '').trim())
-      .filter(b => b && b !== 'all' && b !== 'ទូទាំងស្ថាប័ន')
+      .filter(b => !isGlobalBranchClient(b))
   )].sort();
 
   branchSelect.innerHTML = '<option value="">-- គ្រប់សាខាទាំងអស់ (All Branches) --</option>';
@@ -483,10 +550,15 @@ function populateLoginBranches() {
     branchSelect.appendChild(opt);
   });
 
-  const adminOpt = document.createElement('option');
-  adminOpt.value = 'all';
-  adminOpt.innerText = 'ទូទាំងស្ថាប័ន / អ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)';
-  branchSelect.appendChild(adminOpt);
+  const hasGlobalAdmin = loginSource.some(
+    s => resolveCanonicalRoleClient(s.position) === 'Admin' && isGlobalBranchClient(s.branch_name)
+  );
+  if (hasGlobalAdmin) {
+    const adminOpt = document.createElement('option');
+    adminOpt.value = 'all';
+    adminOpt.innerText = 'ទូទាំងស្ថាប័ន / អ្នកគ្រប់គ្រងប្រព័ន្ធ (Global Admin)';
+    branchSelect.appendChild(adminOpt);
+  }
 
   if (currentVal && Array.from(branchSelect.options).some(o => o.value === currentVal)) {
     branchSelect.value = currentVal;
@@ -503,16 +575,19 @@ function populateLoginStaffOptions() {
 
   staffSelect.innerHTML = '<option value="">-- សូមជ្រើសរើសឈ្មោះបុគ្គលិក --</option>';
 
-  const activeStaff = staffDirectoryCache.filter(st => !st.status || st.status === 'active');
+  const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
+  const activeStaff = loginSource.filter(st => !st.status || st.status === 'active');
 
   if (!selectedBranch) {
-    // Group by branch (and Admin group) so user can pick their name directly
+    // Group by branch (Global Admins in system group; Branch Admins under their branch)
     const groups = new Map();
     activeStaff.forEach(st => {
       const role = resolveCanonicalRoleClient(st.position);
-      const groupLabel = (role === 'Admin')
-        ? '👑 អ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)'
-        : (st.branch_name ? `🏛️ សាខា ${st.branch_name}` : '🏛️ ទូទៅ');
+      const stBranch = (st.branch_name || '').trim();
+      const isGlobal = isGlobalBranchClient(stBranch);
+      const groupLabel = (role === 'Admin' && isGlobal)
+        ? '👑 អ្នកគ្រប់គ្រងប្រព័ន្ធ (Global Admin)'
+        : (!isGlobal ? `🏛️ សាខា ${stBranch}` : '🏛️ ទូទៅ');
       if (!groups.has(groupLabel)) groups.set(groupLabel, []);
       groups.get(groupLabel).push(st);
     });
@@ -522,35 +597,38 @@ function populateLoginStaffOptions() {
       optgroup.label = label;
       members.forEach(st => {
         const role = resolveCanonicalRoleClient(st.position);
+        const stBranch = (st.branch_name || '').trim();
         const opt = document.createElement('option');
         opt.value = String(st.id);
         opt.innerText = role === 'Admin'
-          ? `👑 ${st.name} (Admin)`
+          ? (isGlobalBranchClient(stBranch) ? `👑 ${st.name} (Admin - ទូទាំងស្ថាប័ន)` : `👑 ${st.name} (Admin - សាខា ${stBranch})`)
           : `${st.name} — ${st.position || role}`;
         optgroup.appendChild(opt);
       });
       staffSelect.appendChild(optgroup);
     });
   } else if (selectedBranch === 'all') {
-    const admins = activeStaff.filter(st => resolveCanonicalRoleClient(st.position) === 'Admin');
+    const admins = activeStaff.filter(
+      st => resolveCanonicalRoleClient(st.position) === 'Admin' && isGlobalBranchClient(st.branch_name)
+    );
     if (admins.length === 0) {
       const emptyOpt = document.createElement('option');
       emptyOpt.value = '';
       emptyOpt.disabled = true;
-      emptyOpt.innerText = '⚠️ មិនមានគណនី Admin ក្នុងប្រព័ន្ធទេ';
+      emptyOpt.innerText = '⚠️ មិនមានគណនី Global Admin ក្នុងប្រព័ន្ធទេ';
       staffSelect.appendChild(emptyOpt);
     } else {
       admins.forEach(st => {
         const opt = document.createElement('option');
         opt.value = String(st.id);
-        opt.innerText = `👑 ${st.name} (Admin)`;
+        opt.innerText = `👑 ${st.name} (Admin - ទូទាំងស្ថាប័ន)`;
         staffSelect.appendChild(opt);
       });
     }
   } else {
     const matchedStaff = activeStaff.filter(st => {
-      if (resolveCanonicalRoleClient(st.position) === 'Admin') return false;
       const stBranch = (st.branch_name || '').trim();
+      if (isGlobalBranchClient(stBranch)) return false;
       return stBranch === selectedBranch || stBranch.includes(selectedBranch) || selectedBranch.includes(stBranch);
     });
 
@@ -565,7 +643,9 @@ function populateLoginStaffOptions() {
         const role = resolveCanonicalRoleClient(st.position);
         const opt = document.createElement('option');
         opt.value = String(st.id);
-        opt.innerText = `${st.name} (${st.position || role})`;
+        opt.innerText = role === 'Admin'
+          ? `👑 ${st.name} (Admin)`
+          : `${st.name} (${st.position || role})`;
         staffSelect.appendChild(opt);
       });
     }
@@ -586,11 +666,11 @@ function handleLoginStaffChange() {
   const branchSelect = document.getElementById('loginBranchSelect');
   const staffSelect = document.getElementById('loginStaffSelect');
   const selectedId = staffSelect ? staffSelect.value : '';
-  const st = staffDirectoryCache.find(s => String(s.id) === String(selectedId));
+  const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
+  const st = loginSource.find(s => String(s.id) === String(selectedId));
 
   if (st && branchSelect) {
-    const role = resolveCanonicalRoleClient(st.position);
-    const targetBranch = (role === 'Admin' || !st.branch_name || st.branch_name === 'ទូទាំងស្ថាប័ន') ? 'all' : st.branch_name.trim();
+    const targetBranch = isGlobalBranchClient(st.branch_name) ? 'all' : st.branch_name.trim();
     if (Array.from(branchSelect.options).some(o => o.value === targetBranch)) {
       branchSelect.value = targetBranch;
     }
@@ -606,7 +686,8 @@ function updateLoginScopeNotice() {
   if (!noticeText) return;
 
   const selectedId = staffSelect ? staffSelect.value : '';
-  const st = staffDirectoryCache.find(s => String(s.id) === String(selectedId));
+  const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
+  const st = loginSource.find(s => String(s.id) === String(selectedId));
 
   if (!st) {
     noticeText.innerHTML = 'សូមជ្រើសរើសឈ្មោះបុគ្គលិក ដើម្បីពិនិត្យតួនាទី និងសិទ្ធិប្រើប្រាស់។';
@@ -614,7 +695,8 @@ function updateLoginScopeNotice() {
   }
 
   const role = resolveCanonicalRoleClient(st.position);
-  const branch = (role === 'Admin' || !st.branch_name || st.branch_name === 'ទូទាំងស្ថាប័ន') ? 'ទូទាំងស្ថាប័ន' : st.branch_name.trim();
+  const isGlobal = isGlobalBranchClient(st.branch_name);
+  const branch = isGlobal ? 'ទូទាំងស្ថាប័ន' : st.branch_name.trim();
 
   if (role === 'មន្ត្រីឥណទាន') {
     noticeText.innerHTML = `
@@ -633,8 +715,8 @@ function updateLoginScopeNotice() {
   } else if (role === 'ប្រធានសាខា') {
     noticeText.innerHTML = `
       <div style="color: #0369a1; font-weight: 600;">🔹 ប្រធានសាខា (Branch Manager) — សាខា "${escapeHtml(branch)}"</div>
-      <div style="margin-top: 4px;">• បង្ហាញបញ្ជីអតិថិជនទូទាំងសាខា ${escapeHtml(branch)} ទាំងមូល។</div>
-      <div>• បង្ហាញតែអតិថិជនដែលមានចំនួនថ្ងៃយឺតយ៉ាវ <strong>ចាប់ពី ៤ ថ្ងៃឡើងទៅ</strong>។</div>
+      <div style="margin-top: 4px;">• បង្ហាញអតិថិជនយឺតទាំងអស់ក្នុងសាខា ${escapeHtml(branch)} ដែលមិនទាន់រាយការណ៍ ឬការរាយការណ៍ពីមុនត្រូវបាន Close។</div>
+      <div>• បង្ហាញរបាយការណ៍ PAR ស្ថានភាព <strong>Open</strong> ក្នុងសាខា ${escapeHtml(branch)} ដែលដល់ថ្ងៃណាត់បង់។</div>
       <div>• បង្ហាញតែផ្ទាំងព័ត៌មាន, បញ្ជីយឺតយ៉ាវ និងរបាយការណ៍ PAR។</div>
     `;
   } else if (role === 'អ្នកគ្រប់គ្រងទូទៅ') {
@@ -644,11 +726,19 @@ function updateLoginScopeNotice() {
       <div>• សិទ្ធិនាំចូល (Import): អាចនាំចូលតែ <strong>PAR Data (Excel)</strong> ប៉ុណ្ណោះ (មិនអាចនាំចូល Staff)។</div>
     `;
   } else if (role === 'Admin') {
-    noticeText.innerHTML = `
-      <div style="color: #0369a1; font-weight: 600;">🔹 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) — ទូទាំងស្ថាប័ន</div>
-      <div style="margin-top: 4px;">• មើលបានគ្រប់ទិន្នន័យទាំងអស់ក្នុងប្រព័ន្ធ (គ្រប់សាខា និងគ្រប់កម្រិតថ្ងៃយឺត)។</div>
-      <div>• មានសិទ្ធិពេញលេញក្នុងការគ្រប់គ្រងបញ្ជីបុគ្គលិក និងមើលលេខសំងាត់បុគ្គលិកទាំងអស់។</div>
-    `;
+    if (!isGlobal) {
+      noticeText.innerHTML = `
+        <div style="color: #0369a1; font-weight: 600;">🔹 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធប្រចាំសាខា) — សាខា "${escapeHtml(branch)}"</div>
+        <div style="margin-top: 4px;">• មានសិទ្ធិគ្រប់គ្រងទិន្នន័យ បញ្ជីបុគ្គលិក លេខសំងាត់ និងរបាយការណ៍ PAR សម្រាប់តែ <strong>សាខា ${escapeHtml(branch)}</strong> ប៉ុណ្ណោះ។</div>
+        <div>• <strong>មិនមានសិទ្ធិ</strong> មើល កែប្រែ នាំចូល ឬលុបទិន្នន័យរបស់សាខាផ្សេងឡើយ។</div>
+      `;
+    } else {
+      noticeText.innerHTML = `
+        <div style="color: #0369a1; font-weight: 600;">🔹 Admin (អ្នកគ្រប់គ្រងប្រព័ន្ធ) — ទូទាំងស្ថាប័ន</div>
+        <div style="margin-top: 4px;">• មើលបានគ្រប់ទិន្នន័យទាំងអស់ក្នុងប្រព័ន្ធ (គ្រប់សាខា និងគ្រប់កម្រិតថ្ងៃយឺត)។</div>
+        <div>• មានសិទ្ធិពេញលេញក្នុងការគ្រប់គ្រងបញ្ជីបុគ្គលិក និងមើលលេខសំងាត់បុគ្គលិកទាំងអស់។</div>
+      `;
+    }
   }
 }
 
@@ -708,7 +798,8 @@ async function handleLoginSubmit(event) {
     return;
   }
 
-  const st = staffDirectoryCache.find(s => String(s.id) === String(staffId));
+  const loginSource = loginStaffListCache.length > 0 ? loginStaffListCache : staffDirectoryCache;
+  const st = loginSource.find(s => String(s.id) === String(staffId));
   const originalBtnHtml = submitBtn ? submitBtn.innerHTML : '';
   if (submitBtn) {
     submitBtn.disabled = true;
@@ -763,9 +854,11 @@ async function handleLoginSubmit(event) {
 
     showToast(`សូមស្វាគមន៍ ${currentUser.name} (${currentUser.role}) ចូលមកកាន់ប្រព័ន្ធ!`, 'success');
 
-    // Refresh staff list with Admin token if Admin logged in (reveals staff_code & passcode)
-    await loadStaffList();
+    // Refresh staff list with Admin token if Admin logged in (scoped to Branch Admin's branch)
+    await Promise.all([loadStaffList(), loadLoginStaffList()]);
     loadVillages();
+    loadCreditOfficers();
+    loadImportBranchOptions();
     loadDashboardAnalytics();
     checkDbStatus();
     fetchCollectionData();
@@ -802,7 +895,7 @@ async function checkDbStatus() {
       }
     }
     const queryStr = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`/api/status${queryStr}`);
+    const res = await fetch(`/api/status${queryStr}`, { headers: getAuthHeaders() });
     const data = await res.json();
 
     if (data.success) {
@@ -858,7 +951,7 @@ async function reconnectDatabase() {
     if (result.success) {
       showToast(result.message || 'ភ្ជាប់ទៅ TiDB Cloud ឡើងវិញជោគជ័យ!', 'success');
       await checkDbStatus();
-      await loadStaffList();
+      await Promise.all([loadLoginStaffList(), loadStaffList()]);
       loadVillages();
       loadCreditOfficers();
       loadImportBranchOptions();
@@ -891,7 +984,11 @@ function getLocalTodayString() {
 function showAllReportDates() {
   const filterDateInput = document.getElementById('filterDate');
   if (filterDateInput) {
-    filterDateInput.value = '';
+    filterDateInput.value = getLocalTodayString();
+  }
+  const filterCOSelect = document.getElementById('filterCO');
+  if (filterCOSelect) {
+    filterCOSelect.value = '';
   }
   fetchReportData();
 }
@@ -915,7 +1012,7 @@ async function loadDashboardAnalytics() {
       }
     }
     const queryStr = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`/api/dashboard/analytics${queryStr}`);
+    const res = await fetch(`/api/dashboard/analytics${queryStr}`, { headers: getAuthHeaders() });
     const result = await res.json();
     if (!result.success) return;
 
@@ -1086,7 +1183,7 @@ async function loadVillages() {
       params.append('userRole', currentUser.role);
       params.append('userBranch', currentUser.branch);
     }
-    const res = await fetch(`/api/villages?${params.toString()}`);
+    const res = await fetch(`/api/villages?${params.toString()}`, { headers: getAuthHeaders() });
     const result = await res.json();
 
     if (result.success && Array.isArray(result.data)) {
@@ -1112,7 +1209,15 @@ async function loadCreditOfficers() {
   const filterCO = document.getElementById('filterCO');
 
   try {
-    const res = await fetch('/api/credit-officers');
+    const params = new URLSearchParams();
+    if (currentUser) {
+      if (currentUser.role) params.append('userRole', currentUser.role);
+      if (currentUser.branch && !isGlobalBranchClient(currentUser.branch)) {
+        params.append('userBranch', currentUser.branch);
+      }
+    }
+    const queryStr = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`/api/credit-officers${queryStr}`, { headers: getAuthHeaders() });
     const result = await res.json();
 
     if (result.success && Array.isArray(result.data)) {
@@ -1168,7 +1273,7 @@ async function fetchCollectionData() {
     }
 
     const url = `/api/loans?${params.toString()}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: getAuthHeaders() });
     const result = await res.json();
 
     if (result.success) {
@@ -1251,7 +1356,7 @@ function filterLocalCollectionTable() {
 // -------------------------------------------------------------
 // 5. Modal for Reason & Solution Submission & Updating
 // -------------------------------------------------------------
-function openModal(loanCode, customerName, customerPhone = '', guarantor = '', creditOfficer = '', promisedAmount = '', meetingDate = '', paymentDate = '', solution = '', isUpdate = false) {
+function openModal(loanCode, customerName, customerPhone = '', guarantor = '', creditOfficer = '', promisedAmount = '', meetingDate = '', paymentDate = '', solution = '', isUpdate = false, customerClassification = '') {
   document.getElementById('modalLoanCode').value = loanCode || '';
   document.getElementById('modalCustomerName').value = customerName || '';
   document.getElementById('modalCustomerPhone').value = customerPhone || 'គ្មានលេខទូរស័ព្ទ';
@@ -1260,6 +1365,8 @@ function openModal(loanCode, customerName, customerPhone = '', guarantor = '', c
   document.getElementById('modalMeetingDate').value = meetingDate || '';
   document.getElementById('modalPaymentDate').value = paymentDate || getLocalTodayString();
   document.getElementById('modalPromisedAmount').value = (promisedAmount !== '' && promisedAmount !== null && promisedAmount !== undefined && Number(promisedAmount) > 0) ? promisedAmount : '';
+  const classEl = document.getElementById('modalCustomerClassification');
+  if (classEl) classEl.value = customerClassification || '';
   document.getElementById('modalSolution').value = solution || '';
 
   const modalTitle = document.querySelector('#reasonModal .modal-title span');
@@ -1277,8 +1384,8 @@ function openModal(loanCode, customerName, customerPhone = '', guarantor = '', c
   document.body.classList.add('modal-open');
 }
 
-function openUpdateModal(loanCode, customerName, customerPhone, guarantor, creditOfficer, meetingDate, paymentDate, promisedAmount, solution) {
-  openModal(loanCode, customerName, customerPhone, guarantor, creditOfficer, promisedAmount, meetingDate, paymentDate, solution, true);
+function openUpdateModal(loanCode, customerName, customerPhone, guarantor, creditOfficer, meetingDate, paymentDate, promisedAmount, solution, customerClassification = '') {
+  openModal(loanCode, customerName, customerPhone, guarantor, creditOfficer, promisedAmount, meetingDate, paymentDate, solution, true, customerClassification);
 }
 
 function closeModal() {
@@ -1305,6 +1412,7 @@ async function handleSubmitReason(event) {
     creditOfficer: document.getElementById('modalCO').value,
     paymentDate: document.getElementById('modalPaymentDate').value,
     promisedAmount: document.getElementById('modalPromisedAmount').value ? parseFloat(document.getElementById('modalPromisedAmount').value) : 0,
+    customerClassification: document.getElementById('modalCustomerClassification') ? document.getElementById('modalCustomerClassification').value : '',
     meetingDate: document.getElementById('modalMeetingDate').value,
     solution: document.getElementById('modalSolution').value
   };
@@ -1320,7 +1428,7 @@ async function handleSubmitReason(event) {
   try {
     const res = await fetch('/api/resolutions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
 
@@ -1354,13 +1462,18 @@ async function fetchReportData() {
     renderUnauthenticatedState();
     return;
   }
-  const filterDate = document.getElementById('filterDate').value;
+  const filterDateInput = document.getElementById('filterDate');
+  let filterDate = filterDateInput ? filterDateInput.value : '';
+  if (!filterDate) {
+    filterDate = getLocalTodayString();
+    if (filterDateInput) filterDateInput.value = filterDate;
+  }
   const filterCO = document.getElementById('filterCO').value;
   const tbody = document.getElementById('reportTableBody');
 
   tbody.innerHTML = `
     <tr>
-      <td colspan="10" class="text-center loading-row">
+      <td colspan="11" class="text-center loading-row">
         <i class="fa-solid fa-spinner fa-spin"></i> កំពុងទាញទិន្នន័យរបាយការណ៍...
       </td>
     </tr>
@@ -1368,7 +1481,8 @@ async function fetchReportData() {
 
   try {
     const params = new URLSearchParams();
-    if (filterDate) params.append('filterDate', filterDate);
+    params.append('filterDate', filterDate);
+    params.append('status', 'Open');
     if (filterCO) params.append('filterCO', filterCO);
 
     if (currentUser) {
@@ -1377,14 +1491,14 @@ async function fetchReportData() {
       params.append('userBranch', currentUser.branch);
     }
 
-    const res = await fetch(`/api/reports?${params.toString()}`);
+    const res = await fetch(`/api/reports?${params.toString()}`, { headers: getAuthHeaders() });
     const result = await res.json();
 
     if (result.success) {
       tbody.innerHTML = '';
       updateRoleScopeBadges();
       if (!result.data || result.data.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="10" class="text-center">មិនមានទិន្នន័យស្របតាមលក្ខខណ្ឌស្វែងរកទេ</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="11" class="text-center">មិនមានអតិថិជនដល់ថ្ងៃណាត់ និងស្ថានភាព Open ស្របតាមលក្ខខណ្ឌស្វែងរកទេ</td></tr>';
         return;
       }
 
@@ -1394,6 +1508,7 @@ async function fetchReportData() {
         const payoff = row.payoffAmountFormatted || row[2] || '-';
         const pDate = row.paymentDate || row[3] || '-';
         const promisedAmt = row.promisedAmountFormatted || row[4] || '-';
+        const classification = row.customerClassification || '';
         const mDate = row.meetingDate && row.meetingDate !== '-' ? row.meetingDate : (row[5] || '-');
         const rDate = row.reportDate || row[6] || '-';
         const co = row.creditOfficer || row[7] || '';
@@ -1402,19 +1517,28 @@ async function fetchReportData() {
         const phone = row.customerPhone || '';
         const guar = row.guarantor || '';
 
+        let classBadgeHtml = '<span style="color: #94a3b8;">-</span>';
+        if (classification) {
+          const badgeClass = classification === 'គ្មានឆន្ទះ-គ្មានលុយ'
+            ? 'badge-danger'
+            : (classification === 'មានឆន្ទះ-គ្មានលុយ' ? 'badge-warning' : 'badge-info');
+          classBadgeHtml = `<span class="badge ${badgeClass}">${escapeHtml(classification)}</span>`;
+        }
+
         const tr = document.createElement('tr');
         tr.innerHTML = `
           <td><strong>${escapeHtml(loanCode)}</strong></td>
-          <td>${escapeHtml(custName)}</td>
+          <td class="sticky-col">${escapeHtml(custName)}</td>
           <td><strong style="color: #b91c1c;">${escapeHtml(payoff)}</strong></td>
           <td>${escapeHtml(pDate)}</td>
           <td><strong style="color: #0284c7;">${escapeHtml(promisedAmt)}</strong></td>
+          <td>${classBadgeHtml}</td>
           <td>${escapeHtml(mDate)}</td>
           <td>${escapeHtml(rDate)}</td>
           <td><span class="badge badge-info">${escapeHtml(co)}</span></td>
           <td style="max-width: 300px;">${escapeHtml(sol)}</td>
           <td style="text-align: center; white-space: nowrap;">
-            <button class="btn btn-action-small" onclick="openUpdateModal('${escapeHtml(loanCode)}', '${escapeHtml(custName)}', '${escapeHtml(phone)}', '${escapeHtml(guar)}', '${escapeHtml(co)}', '${escapeHtml(mDate === '-' ? '' : mDate)}', '${escapeHtml(pDate === '-' ? '' : pDate)}', '${rawPromised}', '${escapeHtml(sol)}')" title="កែប្រែដំណោះស្រាយ">
+            <button class="btn btn-action-small" onclick="openUpdateModal('${escapeHtml(loanCode)}', '${escapeHtml(custName)}', '${escapeHtml(phone)}', '${escapeHtml(guar)}', '${escapeHtml(co)}', '${escapeHtml(mDate === '-' ? '' : mDate)}', '${escapeHtml(pDate === '-' ? '' : pDate)}', '${rawPromised}', '${escapeHtml(sol)}', '${escapeHtml(classification)}')" title="កែប្រែដំណោះស្រាយ">
               <i class="fa-solid fa-pen-to-square"></i> កែប្រែ
             </button>
             <button class="btn btn-action-small" style="background-color: #16a34a; color: white; margin-left: 4px;" onclick="openPayoffModal('${escapeHtml(loanCode)}', '${escapeHtml(custName)}')" title="កំណត់ថាបានបង់ដាច់ (មិនបង្ហាញក្នុងរបាយការណ៍ទៀតឡើយ)">
@@ -1425,10 +1549,10 @@ async function fetchReportData() {
         tbody.appendChild(tr);
       });
     } else {
-      tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger">កំហុស៖ ${result.error}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" class="text-center text-danger">កំហុស៖ ${result.error}</td></tr>`;
     }
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger">មិនអាចភ្ជាប់ទៅកាន់ប្រព័ន្ធបានទេ</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="text-center text-danger">មិនអាចភ្ជាប់ទៅកាន់ប្រព័ន្ធបានទេ</td></tr>`;
   }
 }
 
@@ -1479,7 +1603,7 @@ async function executePayoff() {
   try {
     const res = await fetch('/api/resolutions/settle', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ loanCode, customerName, note })
     });
     const result = await res.json();
@@ -1519,11 +1643,12 @@ async function openTelegramModal() {
   const branchSelect = document.getElementById('tgBranchSelect');
   const chatIdInput = document.getElementById('tgChatId');
   const botTokenInput = document.getElementById('tgBotToken');
+  const scopedBranch = getScopedBranchClient();
 
   try {
     const [branchesRes, configRes] = await Promise.all([
-      fetch('/api/telegram/branches').then(r => r.json()).catch(() => ({ success: false })),
-      fetch('/api/telegram/config').then(r => r.json()).catch(() => ({ success: false }))
+      fetch('/api/telegram/branches', { headers: getAuthHeaders() }).then(r => r.json()).catch(() => ({ success: false })),
+      fetch('/api/telegram/config', { headers: getAuthHeaders() }).then(r => r.json()).catch(() => ({ success: false }))
     ]);
 
     if (configRes && configRes.success) {
@@ -1531,10 +1656,19 @@ async function openTelegramModal() {
       if (configRes.chatId && chatIdInput && !chatIdInput.value) chatIdInput.value = configRes.chatId;
     }
 
-    if (branchesRes && branchesRes.success && branchesRes.branches && branchSelect) {
-      const branches = branchesRes.branches;
+    if (branchSelect) {
+      let branches = (branchesRes && branchesRes.success && Array.isArray(branchesRes.branches)) ? branchesRes.branches : [];
+      if (scopedBranch) {
+        branches = branches.filter(b => String(b.branchName || '').trim() === scopedBranch);
+        if (branches.length === 0) {
+          branches = [{ branchName: scopedBranch, groupChatId: '' }];
+        }
+      }
+
       const previousValue = branchSelect.value;
-      branchSelect.innerHTML = '<option value="">-- ជ្រើសរើសសាខា (Select Branch) --</option>';
+      branchSelect.innerHTML = scopedBranch
+        ? ''
+        : '<option value="">-- ជ្រើសរើសសាខា (Select Branch) --</option>';
 
       branches.forEach(b => {
         const opt = document.createElement('option');
@@ -1545,13 +1679,18 @@ async function openTelegramModal() {
         branchSelect.appendChild(opt);
       });
 
-      // Auto-select currentUser branch if available, or previous branch, or only 1 branch
-      if (currentUser && currentUser.branch && currentUser.branch !== 'all' && branches.some(b => b.branchName === currentUser.branch)) {
-        branchSelect.value = currentUser.branch;
-      } else if (previousValue && branches.some(b => b.branchName === previousValue)) {
-        branchSelect.value = previousValue;
-      } else if (branches.length === 1) {
-        branchSelect.selectedIndex = 1;
+      if (scopedBranch) {
+        branchSelect.value = scopedBranch;
+        branchSelect.disabled = true;
+      } else {
+        branchSelect.disabled = false;
+        if (currentUser && isGlobalAdminClient() && branches.some(b => b.branchName === 'ទូទាំងស្ថាប័ន')) {
+          branchSelect.value = 'ទូទាំងស្ថាប័ន';
+        } else if (previousValue && branches.some(b => b.branchName === previousValue)) {
+          branchSelect.value = previousValue;
+        } else if (branches.length === 1) {
+          branchSelect.selectedIndex = 1;
+        }
       }
 
       // Sync chatId into tgChatId from selected option
@@ -1594,14 +1733,41 @@ window.addEventListener('click', (e) => {
   }
 });
 
+function escapeHtmlText(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function previewTelegramPdf(officerName = '') {
+  const filterDate = document.getElementById('filterDate') ? document.getElementById('filterDate').value : '';
+  const selectedCO = officerName || (document.getElementById('filterCO') ? document.getElementById('filterCO').value : '');
+  const scopedBranch = getScopedBranchClient();
+  const filterBranch = scopedBranch || (document.getElementById('tgBranchSelect') ? document.getElementById('tgBranchSelect').value : '');
+
+  const params = new URLSearchParams();
+  if (filterDate) params.append('filterDate', filterDate);
+  if (selectedCO) params.append('filterCO', selectedCO);
+  if (filterBranch) params.append('filterBranch', filterBranch);
+  if (currentUser && currentUser.token) params.append('token', currentUser.token);
+
+  window.open(`/api/telegram/preview-pdf?${params.toString()}`, '_blank', 'noopener');
+}
+
 async function generateTelegramPreview() {
   const previewBox = document.getElementById('tgMessagePreview');
   const summaryBox = document.getElementById('telegramAlertSummary');
+  const previewPdfBtn = document.getElementById('btnPreviewTelegramPdf');
   const filterDate = document.getElementById('filterDate') ? document.getElementById('filterDate').value : '';
   const filterCO = document.getElementById('filterCO') ? document.getElementById('filterCO').value : '';
   const filterBranch = document.getElementById('tgBranchSelect') ? document.getElementById('tgBranchSelect').value : '';
 
-  if (previewBox) previewBox.innerText = 'កំពុងទាញទិន្នន័យ និងបង្កើតទម្រង់សារ...';
+  if (previewPdfBtn) previewPdfBtn.disabled = true;
+  if (previewBox) previewBox.innerHTML = '<div style="padding: 16px; text-align: center; color: #64748b;"><i class="fa-solid fa-spinner fa-spin"></i> កំពុងទាញទិន្នន័យ និងបំបែកឯកសារ PDF តាមមន្ត្រីឥណទាន...</div>';
   if (summaryBox) summaryBox.innerHTML = '<i class="fa-solid fa-spinner fa-spin" style="color: #0284c7;"></i> កំពុងត្រួតពិនិត្យ...';
 
   try {
@@ -1610,24 +1776,83 @@ async function generateTelegramPreview() {
     if (filterCO) params.append('filterCO', filterCO);
     if (filterBranch) params.append('filterBranch', filterBranch);
 
-    const res = await fetch(`/api/telegram/preview?${params.toString()}`);
+    const res = await fetch(`/api/telegram/preview?${params.toString()}`, { headers: getAuthHeaders() });
     const result = await res.json();
 
     if (result.success) {
-      if (previewBox) previewBox.innerText = result.previewText || 'គ្មានសារ';
+      const groups = Array.isArray(result.groups) ? result.groups : [];
+      if (previewPdfBtn) previewPdfBtn.disabled = !(result.count > 0);
+
+      if (previewBox) {
+        if (result.count > 0 && groups.length > 0) {
+          const sectionsHtml = groups.map((group, gIdx) => {
+            const rowsHtml = group.records.map(r => `
+              <tr>
+                <td style="text-align:center; font-weight:600; padding:6px; border:1px solid #cbd5e1;">${escapeHtmlText(r.no)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; font-weight:600;">${escapeHtmlText(r.creditOfficer)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1;">${escapeHtmlText(r.village)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; color:#0369a1; font-weight:600; white-space:nowrap;">${escapeHtmlText(r.loanCode)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; text-align:right; color:#047857; font-weight:600; white-space:nowrap;">${escapeHtmlText(r.promisedAmountFormatted)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; text-align:center; white-space:nowrap;">${escapeHtmlText(r.paymentDate)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1; text-align:center;">${escapeHtmlText(r.customerClassification)}</td>
+                <td style="padding:6px; border:1px solid #cbd5e1;">${escapeHtmlText(r.solution)}</td>
+              </tr>
+            `).join('');
+
+            const encodedCo = encodeURIComponent(group.creditOfficer);
+            return `
+              <div style="border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; ${gIdx > 0 ? 'margin-top: 12px;' : ''}">
+                <div style="background: #f1f5f9; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; border-bottom: 1px solid #cbd5e1;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span style="display: inline-flex; align-items: center; gap: 5px; background: #fee2e2; color: #b91c1c; font-weight: 700; padding: 2px 8px; border-radius: 4px; font-size: 0.78rem;">
+                      <i class="fa-solid fa-file-pdf"></i> ${escapeHtmlText(group.filename)}
+                    </span>
+                    <span style="font-size: 0.78rem; color: #334155;">
+                      (${group.count} នាក់ • ប្រាក់សន្យា៖ <strong style="color:#047857;">${escapeHtmlText(group.totalPromisedFormatted)}</strong>)
+                    </span>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.74rem; background: #dc2626; color: #fff; border-color: #dc2626;" onclick="previewTelegramPdf(decodeURIComponent('${encodedCo}'))">
+                    <i class="fa-solid fa-eye"></i> មើល PDF
+                  </button>
+                </div>
+                <table style="width:100%; border-collapse:collapse; font-size:0.79rem;">
+                  <thead>
+                    <tr style="background:#1e3a5f; color:#fff;">
+                      <th style="padding:6px 5px; border:1px solid #334e68; text-align:center; white-space:nowrap;">លេខរៀង</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68;">មន្ត្រីឥណទាន</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68;">ភូមិ</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">លេខកូដកម្ចី</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68; text-align:right;">ប្រាក់សន្យាបង់</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">កាលបរិច្ឆេទសន្យា</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68; text-align:center;">ចំណាត់ថ្នាក់អតិថិជន</th>
+                      <th style="padding:6px 5px; border:1px solid #334e68;">ដំណោះស្រាយ</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            `;
+          }).join('');
+
+          previewBox.innerHTML = sectionsHtml;
+        } else {
+          previewBox.innerHTML = `<div style="padding: 16px; text-align: center; color: #64748b;">${escapeHtmlText(result.previewText || 'គ្មានទិន្នន័យ')}</div>`;
+        }
+      }
       if (summaryBox) {
-        const branchTag = filterBranch ? ` (សាខា <strong>${filterBranch}</strong>)` : '';
+        const branchTag = filterBranch ? ` (សាខា <strong>${escapeHtmlText(filterBranch)}</strong>)` : '';
         if (result.count > 0) {
+          const fileCount = result.fileCount || groups.length;
           summaryBox.innerHTML = `
-            <i class="fa-solid fa-triangle-exclamation" style="color: #ca8a04; font-size: 1.1rem; margin-right: 6px;"></i>
-            រកឃើញអតិថិជនចំនួន <strong>${result.count}</strong> នាក់${branchTag} ដែលដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី <strong>${filterDate || 'ថ្ងៃនេះ'}</strong>។
+            <i class="fa-solid fa-file-pdf" style="color: #dc2626; font-size: 1.1rem; margin-right: 6px;"></i>
+            ត្រៀមផ្ញើរបាយការណ៍ <strong>PDF ចំនួន ${fileCount} ឯកសារ</strong> (បំបែកតាមមន្ត្រីឥណទាននីមួយៗ) សរុបអតិថិជន <strong>${result.count}</strong> នាក់${branchTag} ត្រឹមថ្ងៃទី <strong>${escapeHtmlText(result.asOfDate || filterDate || 'ថ្ងៃនេះ')}</strong>។
           `;
           summaryBox.style.backgroundColor = '#fefce8';
           summaryBox.style.borderLeftColor = '#ca8a04';
         } else {
           summaryBox.innerHTML = `
             <i class="fa-solid fa-circle-check" style="color: #16a34a; font-size: 1.1rem; margin-right: 6px;"></i>
-            មិនមានអតិថិជនណាដែលដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី <strong>${filterDate || 'ថ្ងៃនេះ'}</strong>${branchTag} ឡើយ។
+            មិនមានអតិថិជនណាដែលដល់ថ្ងៃណាត់ ឬហួសថ្ងៃណាត់បង់ប្រាក់ត្រឹមថ្ងៃទី <strong>${escapeHtmlText(result.asOfDate || filterDate || 'ថ្ងៃនេះ')}</strong>${branchTag} ឡើយ។
           `;
           summaryBox.style.backgroundColor = '#f0fdf4';
           summaryBox.style.borderLeftColor = '#16a34a';
@@ -1637,7 +1862,7 @@ async function generateTelegramPreview() {
       if (previewBox) previewBox.innerText = `កំហុស៖ ${result.message}`;
     }
   } catch (err) {
-    if (previewBox) previewBox.innerText = 'កំហុសក្នុងការបង្កើតទម្រង់សារ';
+    if (previewBox) previewBox.innerText = 'កំហុសក្នុងការបង្កើតទម្រង់របាយការណ៍ PDF';
   }
 }
 
@@ -1671,12 +1896,12 @@ async function handleSendTelegramReport(e) {
   const btn = document.getElementById('btnSendTelegram');
   const origHtml = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> កំពុងផ្ញើសារ...';
+  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> កំពុងបង្កើត និងផ្ញើ PDF...';
 
   try {
     const res = await fetch('/api/telegram/send-report', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         botToken,
         chatId,
@@ -1689,13 +1914,13 @@ async function handleSendTelegramReport(e) {
     const result = await res.json();
 
     if (result.success) {
-      showToast(result.message || 'បានផ្ញើទៅ Telegram ជោគជ័យ!', 'success');
+      showToast(result.message || 'បានផ្ញើរបាយការណ៍ PDF ទៅ Telegram ជោគជ័យ!', 'success');
       closeTelegramModal();
     } else {
-      showToast(result.message || 'មិនអាចផ្ញើសារបានទេ!', 'error');
+      showToast(result.message || 'មិនអាចផ្ញើរបាយការណ៍ PDF បានទេ!', 'error');
     }
   } catch (err) {
-    showToast('កំហុសប្រព័ន្ធក្នុងការផ្ញើសារទៅ Telegram', 'error');
+    showToast('កំហុសប្រព័ន្ធក្នុងការផ្ញើរបាយការណ៍ PDF ទៅ Telegram', 'error');
   } finally {
     btn.disabled = false;
     btn.innerHTML = origHtml;
@@ -1718,7 +1943,8 @@ async function handleAddNewLoan(event) {
     payoffAmount: document.getElementById('newPayoff').value,
     daysLate: document.getElementById('newDaysLate').value,
     dueDate: document.getElementById('newDueDate').value,
-    timesLate: document.getElementById('newTimesLate').value
+    timesLate: document.getElementById('newTimesLate').value,
+    branchName: getScopedBranchClient() || ''
   };
 
   btn.disabled = true;
@@ -1727,7 +1953,7 @@ async function handleAddNewLoan(event) {
   try {
     const res = await fetch('/api/loans', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
 
@@ -1995,8 +2221,21 @@ async function loadImportBranchOptions() {
   const branchSelect = document.getElementById('loanImportBranch');
   if (!branchSelect) return;
 
+  const scopedBranch = getScopedBranchClient();
+  if (scopedBranch) {
+    branchSelect.innerHTML = '';
+    const opt = document.createElement('option');
+    opt.value = scopedBranch;
+    opt.innerText = `🔒 សាខា ${scopedBranch} (សិទ្ធិប្រចាំសាខាប៉ុណ្ណោះ)`;
+    branchSelect.appendChild(opt);
+    branchSelect.value = scopedBranch;
+    branchSelect.disabled = true;
+    return;
+  }
+
+  branchSelect.disabled = false;
   try {
-    const res = await fetch('/api/branches');
+    const res = await fetch('/api/branches', { headers: getAuthHeaders() });
     const result = await res.json();
     if (result.success && Array.isArray(result.branches)) {
       const prevVal = branchSelect.value;
@@ -2009,10 +2248,8 @@ async function loadImportBranchOptions() {
         branchSelect.appendChild(opt);
       });
 
-      if (prevVal) {
+      if (prevVal && Array.from(branchSelect.options).some(o => o.value === prevVal)) {
         branchSelect.value = prevVal;
-      } else if (currentUser && currentUser.branch && currentUser.branch !== 'all') {
-        branchSelect.value = currentUser.branch;
       }
     }
   } catch (err) {
@@ -2045,6 +2282,7 @@ async function handleImportLoans(event) {
   try {
     const res = await fetch('/api/import/loans', {
       method: 'POST',
+      headers: getAuthHeaders(),
       body: formData
     });
     const result = await res.json();
@@ -2104,6 +2342,7 @@ async function handleImportStaff(event) {
       renderImportSummary('staffImportSummary', result, 'staff');
       loadCreditOfficers();
       loadStaffList();
+      loadLoginStaffList();
     } else {
       showToast(`កំហុស៖ ${result.message}`, 'error');
     }
@@ -2129,6 +2368,7 @@ async function syncStaffFromLoans() {
     if (result.success) {
       showToast(result.message || 'បានទាញជោគជ័យ!', 'success');
       loadStaffList();
+      loadLoginStaffList();
       loadCreditOfficers();
     } else {
       showToast(result.message || 'មិនអាចទាញទិន្នន័យបានទេ', 'error');
@@ -2197,18 +2437,31 @@ async function copyStaffPasscode(staffId) {
 
 function openStaffModal(id = null) {
   const st = id ? staffDirectoryCache.find(s => String(s.id) === String(id)) : null;
+  const scopedBranch = isBranchScopedAdminClient() ? getScopedBranchClient() : null;
 
   document.getElementById('staffModalId').value = st ? st.id : '';
   document.getElementById('staffModalCode').value = st ? (st.staff_code || '') : '';
   document.getElementById('staffModalName').value = st ? (st.name || '') : '';
   document.getElementById('staffModalPosition').value = st ? (st.position || '') : '';
-  document.getElementById('staffModalBranch').value = st ? (st.branch_name || '') : '';
+  const branchInput = document.getElementById('staffModalBranch');
+  if (branchInput) {
+    if (scopedBranch) {
+      branchInput.value = scopedBranch;
+      branchInput.readOnly = true;
+      branchInput.classList.add('input-readonly');
+    } else {
+      branchInput.value = st ? (st.branch_name || '') : '';
+      branchInput.readOnly = false;
+      branchInput.classList.remove('input-readonly');
+    }
+  }
   document.getElementById('staffModalPasscode').value = st ? (st.passcode || '') : '';
   document.getElementById('staffModalPhone').value = st ? (st.phone || '') : '';
   document.getElementById('staffModalChatId').value = st ? (st.group_chat_id || '') : '';
 
   // Auto-sync passcode with branch + code unless it differs from the default formula
-  const expectedAuto = st ? buildStaffPasscodePreview(st.branch_name, st.staff_code, st.position) : '';
+  const effectiveBranchForPreview = scopedBranch || (st ? st.branch_name : '');
+  const expectedAuto = st ? buildStaffPasscodePreview(effectiveBranchForPreview, st.staff_code, st.position) : '';
   staffPasscodeManuallyEdited = !!(st && st.passcode && expectedAuto && st.passcode !== expectedAuto);
 
   const titleEl = document.getElementById('staffModalTitle');
@@ -2295,6 +2548,7 @@ async function handleSaveStaff(e) {
       showToast(result.message || 'បានរក្សាទុកមន្ត្រីឥណទានជោគជ័យ!', 'success');
       closeStaffModal();
       loadStaffList();
+      loadLoginStaffList();
       loadCreditOfficers();
     } else {
       showToast(result.message || 'មិនអាចរក្សាទុកបានទេ!', 'error');
@@ -2374,6 +2628,17 @@ function renderStaffDirectoryTable() {
   }).join('');
 }
 
+async function loadLoginStaffList() {
+  try {
+    const res = await fetch('/api/staff?forLogin=1');
+    const result = await res.json();
+    if (!result.success || !Array.isArray(result.data)) return;
+    loginStaffListCache = result.data;
+  } catch (err) {
+    console.error('Failed to load login staff list:', err);
+  }
+}
+
 async function loadStaffList() {
   try {
     const res = await fetch('/api/staff', {
@@ -2403,6 +2668,7 @@ async function deleteStaffMember(id) {
     if (result.success) {
       showToast(`បានលុប "${name}" ជោគជ័យ!`, 'success');
       loadStaffList();
+      loadLoginStaffList();
       loadCreditOfficers();
     } else {
       showToast(result.message || 'មិនអាចលុបបានទេ', 'error');
@@ -2419,7 +2685,11 @@ let currentClearScope = null;
 
 function openClearConfirmModal(scope, description) {
   currentClearScope = scope;
-  document.getElementById('clearModalDescription').innerText = description;
+  const scopedBranch = getScopedBranchClient();
+  const fullDesc = scopedBranch
+    ? `${description} (សម្រាប់តែសាខា "${scopedBranch}" ប៉ុណ្ណោះ — សាខាផ្សេងមិនត្រូវបានលុបឡើយ)`
+    : description;
+  document.getElementById('clearModalDescription').innerText = fullDesc;
   document.getElementById('clearConfirmInput').value = '';
   const modal = document.getElementById('clearConfirmModal');
   modal.classList.add('show');
@@ -2456,7 +2726,7 @@ async function executeClearData() {
   try {
     const res = await fetch('/api/clear-data', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         scope: currentClearScope,
         confirmText: 'CONFIRM'
@@ -2470,6 +2740,9 @@ async function executeClearData() {
       fetchCollectionData();
       loadVillages();
       loadCreditOfficers();
+      loadStaffList();
+      loadLoginStaffList();
+      loadDashboardAnalytics();
       checkDbStatus();
       if (document.getElementById('tabReport').classList.contains('active')) {
         fetchReportData();
@@ -2491,7 +2764,10 @@ async function executeClearData() {
 async function triggerManualAutoClear() {
   showToast('កំពុងដំណើរការ Auto-Clear...', 'info');
   try {
-    const res = await fetch('/api/auto-clear', { method: 'POST' });
+    const res = await fetch('/api/auto-clear', {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     const data = await res.json();
     if (data.success) {
       showToast(data.message || 'បានដំណើរការ Auto-Clear ជោគជ័យ!', 'success');
@@ -2508,41 +2784,154 @@ async function triggerManualAutoClear() {
 // -------------------------------------------------------------
 // 12. Mobile Phone Access QR Code Modal
 // -------------------------------------------------------------
-async function openQrModal() {
-  const modal = document.getElementById('qrModal');
+let qrNetworkCache = null;
+let qrSelectedMode = 'public';
+let qrPollTimer = null;
+
+function stopQrPolling() {
+  if (qrPollTimer) {
+    clearTimeout(qrPollTimer);
+    qrPollTimer = null;
+  }
+}
+
+function buildQrImageUrl(url) {
+  return `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(url)}`;
+}
+
+function renderQrModalState() {
   const urlInput = document.getElementById('mobileUrlInput');
   const qrImg = document.getElementById('qrCodeImg');
+  const banner = document.getElementById('qrStatusBanner');
+  const modeBox = document.getElementById('qrModeButtons');
+  const btnPublic = document.getElementById('btnQrModePublic');
+  const btnWifi = document.getElementById('btnQrModeWifi');
 
-  const isCloudHost = window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' && !window.location.hostname.startsWith('192.168.') && !window.location.hostname.startsWith('10.');
+  if (!qrNetworkCache) return;
+
+  const hasPublic = Boolean(qrNetworkCache.publicTunnelUrl || qrNetworkCache.tunnelStatus === 'cloud');
+  const publicUrl = qrNetworkCache.tunnelStatus === 'cloud' ? qrNetworkCache.mobileUrl : qrNetworkCache.publicTunnelUrl;
+  const wifiUrl = qrNetworkCache.localWifiUrl || qrNetworkCache.mobileUrl;
+
+  if (modeBox) {
+    modeBox.style.display = (hasPublic && wifiUrl && publicUrl !== wifiUrl) ? 'flex' : 'none';
+  }
+
+  let activeUrl = qrNetworkCache.mobileUrl;
+  if (qrSelectedMode === 'wifi' && wifiUrl) {
+    activeUrl = wifiUrl;
+  } else if (hasPublic && publicUrl) {
+    qrSelectedMode = 'public';
+    activeUrl = publicUrl;
+  } else {
+    qrSelectedMode = 'wifi';
+    activeUrl = wifiUrl;
+  }
+
+  if (btnPublic && btnWifi) {
+    btnPublic.className = qrSelectedMode === 'public' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+    btnWifi.className = qrSelectedMode === 'wifi' ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+  }
+
+  if (urlInput) urlInput.value = activeUrl;
+  if (qrImg) qrImg.src = buildQrImageUrl(activeUrl);
+
+  if (banner) {
+    if (qrNetworkCache.tunnelStatus === 'starting') {
+      banner.style.background = '#fefce8';
+      banner.style.borderColor = '#fde047';
+      banner.style.color = '#854d0e';
+      banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <strong>កំពុងបង្កើត Public Link (Cloudflare Tunnel)...</strong> សូមរង់ចាំ ២-៥ វិនាទី ឬប្រើ Link Wi-Fi ខាងក្រោមបណ្ដោះអាសន្ន។`;
+    } else if (qrSelectedMode === 'public' && hasPublic) {
+      banner.style.background = '#f0fdf4';
+      banner.style.borderColor = '#bbf7d0';
+      banner.style.color = '#166534';
+      banner.innerHTML = `<i class="fa-solid fa-circle-check"></i> <strong>Public Link ដំណើរការធម្មតា!</strong> អាចបើកលើទូរស័ព្ទបានគ្រប់ទីកន្លែង (4G / 5G / Wi-Fi) ដោយ Scan QR ឬ Copy Link ខាងក្រោម។`;
+    } else {
+      banner.style.background = '#eff6ff';
+      banner.style.borderColor = '#bfdbfe';
+      banner.style.color = '#1e40af';
+      banner.innerHTML = `<i class="fa-solid fa-wifi"></i> <strong>Link Wi-Fi ក្នុងបណ្តាញតែមួយ៖</strong> ទូរស័ព្ទត្រូវភ្ជាប់ <strong>Wi-Fi តែមួយជាមួយកុំព្យូទ័រ</strong> (ហើយត្រូវបើក Firewall Port ${qrNetworkCache.port || 3001})។`;
+    }
+  }
+}
+
+function selectQrUrlMode(mode) {
+  qrSelectedMode = mode;
+  renderQrModalState();
+}
+
+async function refreshQrModal(silent = false) {
+  stopQrPolling();
+  const urlInput = document.getElementById('mobileUrlInput');
+  const qrImg = document.getElementById('qrCodeImg');
+  const banner = document.getElementById('qrStatusBanner');
+
+  const isCloudHost =
+    window.location.hostname !== 'localhost' &&
+    window.location.hostname !== '127.0.0.1' &&
+    !window.location.hostname.startsWith('192.168.') &&
+    !window.location.hostname.startsWith('10.') &&
+    !window.location.hostname.startsWith('100.');
+
   if (isCloudHost) {
     const liveUrl = window.location.origin;
-    urlInput.value = liveUrl;
-    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(liveUrl)}`;
-    modal.classList.add('show');
-    document.body.classList.add('modal-open');
+    qrNetworkCache = {
+      success: true,
+      tunnelStatus: 'cloud',
+      mobileUrl: liveUrl,
+      publicTunnelUrl: liveUrl,
+      localWifiUrl: null
+    };
+    qrSelectedMode = 'public';
+    renderQrModalState();
     return;
   }
 
-  try {
-    const res = await fetch('/api/system/network-info');
-    const data = await res.json();
-    if (data.success) {
-      urlInput.value = data.mobileUrl;
-      qrImg.src = data.qrCodeUrl;
-    } else {
-      throw new Error('Fallback to window location');
-    }
-  } catch (e) {
-    const fallbackUrl = `${window.location.protocol}//${window.location.hostname}:${window.location.port}`;
-    urlInput.value = fallbackUrl;
-    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(fallbackUrl)}`;
+  if (!silent && banner) {
+    banner.style.background = '#f8fafc';
+    banner.style.borderColor = '#cbd5e1';
+    banner.style.color = '#334155';
+    banner.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> កំពុងទាញយកតំណភ្ជាប់ទូរស័ព្ទចុងក្រោយ...';
   }
 
+  try {
+    const res = await fetch(`/api/system/network-info?_t=${Date.now()}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (data.success) {
+      qrNetworkCache = data;
+      if (!silent) {
+        qrSelectedMode = data.publicTunnelUrl ? 'public' : 'wifi';
+      } else if (data.publicTunnelUrl && qrSelectedMode !== 'wifi') {
+        qrSelectedMode = 'public';
+      }
+      renderQrModalState();
+
+      if (data.tunnelStatus === 'starting') {
+        const modal = document.getElementById('qrModal');
+        if (modal && modal.classList.contains('show')) {
+          qrPollTimer = setTimeout(() => refreshQrModal(true), 2500);
+        }
+      }
+      return;
+    }
+    throw new Error('Fallback to window location');
+  } catch (e) {
+    const fallbackUrl = `${window.location.protocol}//${window.location.hostname}:${window.location.port}`;
+    if (urlInput) urlInput.value = fallbackUrl;
+    if (qrImg) qrImg.src = buildQrImageUrl(fallbackUrl);
+  }
+}
+
+async function openQrModal() {
+  const modal = document.getElementById('qrModal');
   modal.classList.add('show');
   document.body.classList.add('modal-open');
+  await refreshQrModal(false);
 }
 
 function closeQrModal() {
+  stopQrPolling();
   const modal = document.getElementById('qrModal');
   modal.classList.remove('show');
   document.body.classList.remove('modal-open');

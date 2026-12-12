@@ -3,6 +3,7 @@ node_modules/
 *.log
 system.log
 public_url.txt
+tunnel_state.json
 cloudflared.exe
 .DS_Store
 Thumbs.db
